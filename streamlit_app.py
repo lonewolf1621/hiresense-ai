@@ -73,6 +73,56 @@ def api_call(method, endpoint, data=None):
     return False, detail
 
 # ============= AUTH PAGES =============
+def forgot_password_box():
+    """Two steps: email me a code, then enter the code and a new password."""
+    with st.expander("🔑 Forgot password?", expanded=bool(st.session_state.get("reset_email"))):
+        if not st.session_state.get("reset_email"):
+            with st.form("reset_request"):
+                email = st.text_input("Your account email", placeholder="your@email.com")
+                if st.form_submit_button("Email me a reset code", use_container_width=True):
+                    if not email:
+                        st.warning("Enter the email you registered with.")
+                    else:
+                        with st.spinner("Sending… (up to a minute if the server was asleep)"):
+                            ok, resp = api_call("POST", "/auth/password-reset/request", {"email": email})
+                        if ok:
+                            st.session_state.reset_email = email
+                            st.session_state.reset_notice = resp["message"]
+                            st.rerun()
+                        else:
+                            st.error(resp)
+            return
+
+        st.info(st.session_state.get("reset_notice", "Check your email for a 6-digit code."))
+        with st.form("reset_confirm"):
+            st.text_input("Email", st.session_state.reset_email, disabled=True)
+            code = st.text_input("6-digit code", max_chars=6)
+            new_pw = st.text_input("New password", type="password", placeholder="At least 8 characters")
+            new_pw2 = st.text_input("Repeat new password", type="password")
+            if st.form_submit_button("Set new password", use_container_width=True):
+                if len(code.strip()) != 6 or not code.strip().isdigit():
+                    st.warning("The code is 6 digits.")
+                elif len(new_pw) < 8:
+                    st.warning("The new password needs at least 8 characters.")
+                elif new_pw != new_pw2:
+                    st.warning("The two passwords don't match.")
+                else:
+                    ok, resp = api_call("POST", "/auth/password-reset/confirm", {
+                        "email": st.session_state.reset_email, "code": code.strip(), "new_password": new_pw})
+                    if ok:
+                        st.session_state.reset_email = None
+                        st.success(f"✅ {resp['message']}")
+                    else:
+                        st.error(resp)
+        a, b = st.columns(2)
+        if a.button("Send a new code", use_container_width=True, key="reset_resend"):
+            ok, resp = api_call("POST", "/auth/password-reset/request", {"email": st.session_state.reset_email})
+            st.success("New code sent if the account exists.") if ok else st.error(resp)
+        if b.button("Use a different email", use_container_width=True, key="reset_back"):
+            st.session_state.reset_email = None
+            st.rerun()
+
+
 def login_page():
     """Login page"""
     st.title("🎯 HireSense AI")
@@ -107,6 +157,8 @@ def login_page():
                         st.error(f"❌ Login failed: {response}")
                 else:
                     st.warning("Please enter email and password")
+
+            forgot_password_box()
             
             st.markdown("---")
             st.markdown("### Don't have an account?")
@@ -685,7 +737,7 @@ def admin_call(method, path, **kwargs):
 
 FEATURE_LABELS = {"cv_matches": "CV matches", "cv_rankings": "CV rankings", "job_searches": "Job searches",
                   "resume_uploads": "Resume uploads", "jobs_tracked": "Jobs tracked", "signups": "Sign-ups",
-                  "logins": "Logins"}
+                  "logins": "Logins", "password_resets": "Password resets"}
 
 
 def usage_section(pd):

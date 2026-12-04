@@ -43,6 +43,7 @@ FEATURES = {
     ("POST", "/api/applications"): "jobs_tracked",
     ("POST", "/api/auth/register"): "signups",
     ("POST", "/api/auth/login"): "logins",
+    ("POST", "/api/auth/password-reset/confirm"): "password_resets",
 }
 COUNTERS = ["requests", "errors_5xx", *sorted(set(FEATURES.values()))]
 

@@ -40,6 +40,7 @@ flowchart LR
 | `POST` | `/api/match/rank` | none | `{job_description, resumes: [{name, text}]}` → up to 10 CVs ranked best first |
 | `POST` | `/api/match/rank/files` | none | Same, with 1–10 uploaded CVs (multipart `files` + `job_description`); unreadable files are listed as skipped |
 | `POST` | `/api/auth/register`, `/api/auth/login` | none | JWT access token (bcrypt-hashed passwords) |
+| `POST` | `/api/auth/password-reset/request`, `/api/auth/password-reset/confirm` | none | Forgot password: email a 6-digit code, then set a new password with it |
 | `GET` | `/api/status` | none | Maintenance banner and which features are switched on |
 | `GET/POST/PUT/DELETE` | `/api/admin/…` | `X-Admin-Token` | Owner admin: stats, users, logs, settings, clear demo data |
 | `POST` | `/api/jobs/search` | Bearer | `{keyword, country?, location?, source?}` → live jobs with full descriptions (Remotive, Arbeitnow, optional Adzuna) plus search links for the country's main job sites (India: LinkedIn, Naukri, Indeed, foundit, Internshala, Shine; UK: LinkedIn, Indeed, Reed, Totaljobs, CV-Library) |
@@ -108,6 +109,18 @@ The daily usage history is saved to Firestore when `USAGE_FIRESTORE_CREDENTIALS`
 4. Open 🛠️ Admin → 📈 Usage: the caption should say *History saved to Firestore*.
 
 Counts are saved once a minute and when the server shuts down, as atomic increments in collection `usage_daily` (one document per UTC day). Unique visitors are counted from a per-browser-session id sent by the Streamlit app (`X-Visitor-Id`), or address + user agent for direct API callers, stored only as a 16-character hash keyed with `USAGE_SALT` (falls back to `SECRET_KEY`/`ADMIN_TOKEN`) that changes every day, so no IP addresses are stored and visitors cannot be followed across days. Uptime pings, `/health`, the docs and admin calls are not counted.
+
+## Forgot password
+
+**🔑 Forgot password?** on the login screen emails a 6-digit code; the user enters it with a new password. Codes are stored only as hashes, expire after 15 minutes, work once and are cancelled after 5 wrong tries. Requests are limited to 3 per email and 10 per client per hour. The answer is identical whether or not the email has an account (the email is sent in the background), so the form can't be used to find out who is registered. A reset signs the account out of every existing session. Suspended accounts get no code.
+
+Render's free plan blocks normal email (SMTP ports 25, 465 and 587), so email goes through [Brevo](https://www.brevo.com)'s HTTPS API (free plan: 300 emails a day). To turn it on:
+
+1. Create a free Brevo account. Under **Senders, domains & IPs → Senders**, add and verify the address emails should come from (a Gmail address works).
+2. Under **SMTP & API → API keys**, create a key.
+3. In Render, add `BREVO_API_KEY` (the key) and `EMAIL_FROM` (the verified address); optional `EMAIL_FROM_NAME` (default *HireSense AI*).
+
+Without these the form answers *"Password reset by email isn't set up yet"*. Sent and failed emails appear in 🛠️ Admin → 📜 Logs. Codes are kept in memory, so a code stops working if the server restarts within its 15 minutes; just ask for a new one.
 
 ## Running without anyone's laptop
 

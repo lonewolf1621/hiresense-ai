@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Depends, UploadFile, File, Form, Header
+from fastapi import FastAPI, HTTPException, Depends, UploadFile, File, Form, Header, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field
 from starlette.concurrency import run_in_threadpool
@@ -16,7 +16,7 @@ from config.firebase_config import db, storage_bucket
 from app.services.firestore_service import FirestoreService
 from app.services.cloud_storage_service import CloudStorageService
 from app.services import matcher, job_feeds
-from app import admin
+from app import admin, password_reset
 from app.usage_store import store as usage
 import time as _time
 from fastapi import Request
@@ -90,7 +90,7 @@ def verify_token(token: str) -> Dict:
         sub = payload.get("sub")
         if not sub:
             raise HTTPException(status_code=401, detail="Invalid token")
-        return {"user_id": sub}
+        return {"user_id": sub, "tv": payload.get("tv", 0)}
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
     except jwt.InvalidTokenError:
@@ -200,6 +200,8 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
             raise HTTPException(status_code=401, detail="Account no longer exists")
         if u.get("locked"):
             raise HTTPException(status_code=403, detail="Account suspended by the administrator")
+        if payload.get("tv", 0) != u.get("token_version", 0):
+            raise HTTPException(status_code=401, detail="Your password was changed. Please log in again.")
     return payload
 
 # ============= AUTH ROUTES =============
@@ -303,7 +305,8 @@ async def login(user: UserLogin):
             uid = udata["id"]
             admin.log_event("login_success", email=udata["email"])
 
-        token = create_access_token({"sub": uid})
+        # tv: bumped on password reset so tokens issued before it stop working
+        token = create_access_token({"sub": uid, "tv": udata.get("token_version", 0)})
         return {
             "message": "Login successful",
             "user_id": uid,
@@ -321,6 +324,81 @@ async def login(user: UserLogin):
         raise HTTPException(status_code=500, detail=str(e))
 
 # ============= PROFILE ROUTES =============
+# ============= FORGOT PASSWORD =============
+class ResetRequest(BaseModel):
+    email: EmailStr
+
+class ResetConfirm(BaseModel):
+    email: EmailStr
+    code: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+RESET_SENT = ("If an account exists for that email, we've sent it a 6-digit code. "
+              "It expires in 15 minutes; check your spam folder too.")
+
+
+def _client_ip(request: Request) -> str:
+    return (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            or (request.client.host if request.client else "unknown"))
+
+
+def _find_user(email: str) -> Optional[Dict]:
+    """The account for this email as {'name', 'locked', 'ref'}, or None."""
+    if FIREBASE_AVAILABLE:
+        docs = list(db.collection('users').where('email', '==', email).stream())
+        if not docs:
+            return None
+        d = docs[0].to_dict()
+        return {"name": d.get("name"), "locked": bool(d.get("locked")), "ref": docs[0].reference}
+    u = _DEMO_USERS.get(email.lower())
+    return {"name": u["name"], "locked": bool(u.get("locked")), "ref": u} if u else None
+
+
+def _send_reset_email(email: str, name: Optional[str], code: str) -> None:
+    try:
+        password_reset.send_code_email(email, name, code)
+        admin.log_event("password_reset_email_sent", email=email)
+    except Exception as e:
+        print(f"[RESET] Email to {email} failed: {e}")
+        admin.log_event("password_reset_email_failed", email=email, error=str(e)[:200])
+
+
+@app.post("/api/auth/password-reset/request")
+async def password_reset_request(body: ResetRequest, request: Request, background: BackgroundTasks):
+    """Email a 6-digit reset code. Same answer whether or not the account exists."""
+    if not password_reset.email_configured():
+        raise HTTPException(status_code=503, detail="Password reset by email isn't set up yet. "
+                                                    "Please contact the site owner.")
+    email = body.email.lower()
+    if not password_reset.allow_request(email, _client_ip(request)):
+        raise HTTPException(status_code=429, detail="Too many reset requests. Please try again in an hour.")
+    user = await run_in_threadpool(_find_user, body.email)
+    if user and not user["locked"]:
+        background.add_task(_send_reset_email, body.email, user["name"], password_reset.new_code(email))
+    admin.log_event("password_reset_requested", email=email, account_found=bool(user))
+    return {"message": RESET_SENT}
+
+
+@app.post("/api/auth/password-reset/confirm")
+async def password_reset_confirm(body: ResetConfirm):
+    """Set a new password with the emailed code. Signs the account out everywhere."""
+    email = body.email.lower()
+    ok, reason = password_reset.check_code(email, body.code)
+    user = await run_in_threadpool(_find_user, body.email) if ok else None
+    if not user:
+        admin.log_event("password_reset_failed", email=email)
+        raise HTTPException(status_code=400, detail=reason or "This code has expired or is not valid. "
+                                                              "Please ask for a new one.")
+    hashed = safe_hash_password(body.new_password)
+    if FIREBASE_AVAILABLE:
+        await run_in_threadpool(user["ref"].update, {"password": hashed})
+    else:
+        with _DEMO_LOCK:   # bumping the version signs out every existing session
+            user["ref"].update(password=hashed, token_version=user["ref"].get("token_version", 0) + 1)
+    admin.log_event("password_reset_done", email=email)
+    return {"message": "Password changed. You can now log in with your new password."}
+
+
 @app.get("/api/profile")
 async def get_profile(current_user: dict = Depends(get_current_user)):
     """Get user profile."""
