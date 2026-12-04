@@ -17,6 +17,7 @@ from app.services.firestore_service import FirestoreService
 from app.services.cloud_storage_service import CloudStorageService
 from app.services import matcher, job_feeds
 from app import admin
+from app.usage_store import store as usage
 import time as _time
 from fastapi import Request
 
@@ -120,8 +121,29 @@ async def _metrics(request: Request, call_next):
         return response
     finally:
         route = request.scope.get("route")
-        admin.record_request(request.method, getattr(route, "path", request.url.path), status,
-                             (_time.perf_counter() - start) * 1000)
+        path = getattr(route, "path", request.url.path)
+        admin.record_request(request.method, path, status, (_time.perf_counter() - start) * 1000)
+        usage.record(request.method, path, status, _visitor_id(request))
+
+
+def _visitor_id(request: Request) -> str:
+    """Raw id for counting unique visitors; only a daily-rotating hash of it is kept.
+
+    The Streamlit front end calls the API from its own server, so it sends a
+    per-browser-session id in X-Visitor-Id. Direct API callers are told apart
+    by address and user agent.
+    """
+    vid = request.headers.get("x-visitor-id", "").strip()
+    if 8 <= len(vid) <= 64:
+        return "s:" + vid
+    ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+          or (request.client.host if request.client else ""))
+    return f"a:{ip}|{request.headers.get('user-agent', '')[:200]}"
+
+
+@app.on_event("shutdown")
+def _save_usage():
+    usage.flush()
 
 
 def _demo_user_by_id(uid: str):
@@ -679,7 +701,17 @@ async def admin_stats():
         "events": admin.event_counts(),
         "endpoints": admin.endpoint_stats(),
         "job_feeds": job_feeds.available_sources(),
+        "usage_store": usage.status(),
     }
+
+
+@app.get("/api/admin/usage", dependencies=[Depends(admin.require_admin)])
+async def admin_usage(days: int = 30):
+    """Daily history: requests, 5xx errors, unique visitors and feature use (UTC days)."""
+    rows = await run_in_threadpool(usage.history, days)
+    totals = {k: sum(r[k] for r in rows) for k in rows[0] if k not in ("date", "unique_visitors")}
+    totals["visitor_days"] = sum(r["unique_visitors"] for r in rows)   # a visitor on 3 days counts 3 times
+    return {"days": rows, "totals": totals, "store": usage.status()}
 
 
 @app.get("/api/admin/users", dependencies=[Depends(admin.require_admin)])
@@ -751,6 +783,7 @@ async def admin_clear(confirm: str = ""):
         _DEMO_USERS.clear()
         _DEMO_APPS.clear()
     admin.reset_metrics()
+    usage.reset()
     admin.log_event("admin_cleared_demo_data", users_removed=n)
     return {"ok": True, "users_removed": n}
 

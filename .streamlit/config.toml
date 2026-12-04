@@ -6,9 +6,14 @@ textColor = "#262730"
 font = "sans serif"
 
 [client]
-showErrorDetails = true
+# Visitors get a short error message, not stack traces with file paths and code.
+showErrorDetails = false
+# Hide developer options (rerun, clear cache, record screen...) from the menu for
+# everyone, including the owner. Streamlit Cloud's "Manage app" button is drawn by
+# Streamlit Cloud itself, only for signed-in developers, and can't be removed here.
+toolbarMode = "viewer"
 
 [server]
 maxUploadSize = 100
 headless = true
-runOnSave = true
+runOnSave = false

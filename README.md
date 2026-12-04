@@ -91,12 +91,23 @@ curl -X POST https://hiresense-ai-3k4d.onrender.com/api/match \
 
 An **🛠️ Admin** tab (Streamlit) and `/api/admin/*` endpoints give the owner:
 
-- **Usage:** requests, 5xx errors and p50/p95 latency per endpoint, sign-ups, logins, matcher status, uptime
+- **Usage history:** charts for the last 7, 30 or 90 days of unique visitors, requests, server errors and feature use (CV matches and rankings, job searches, resume uploads, jobs tracked, sign-ups, logins), plus p50/p95 latency per endpoint since the last restart (`GET /api/admin/usage?days=30`)
 - **Users:** list accounts, suspend/unsuspend (blocks login and existing tokens), delete
 - **Logs:** application events (sign-ups, logins, failures, admin actions; never passwords) and recent requests
 - **Maintenance:** a banner shown to every visitor, switches for registration, matching and job search, and *clear demo data*
 
-Access needs `ADMIN_TOKEN` (24+ characters), set only in the hosting dashboard and sent as the `X-Admin-Token` header. Without it admin is disabled; wrong tokens are rate-limited (10 per 15 minutes per client) and logged. Admin data lives in memory and resets when the free server restarts.
+Access needs `ADMIN_TOKEN` (24+ characters), set only in the hosting dashboard and sent as the `X-Admin-Token` header. Without it admin is disabled; wrong tokens are rate-limited (10 per 15 minutes per client) and logged. Users, logs and per-endpoint speed live in memory and reset when the free server restarts.
+
+### Keeping usage history across restarts (Firestore)
+
+The daily usage history is saved to Firestore when `USAGE_FIRESTORE_CREDENTIALS` is set; otherwise it is kept in memory and the Usage tab shows a warning. This only stores usage counts: user accounts stay where they are.
+
+1. In the [Firebase console](https://console.firebase.google.com/) open (or create) the project, then **Build → Firestore Database → Create database** (production mode, any region).
+2. **Project settings → Service accounts → Generate new private key**. A JSON file downloads; never commit it.
+3. In Render, open the API service → **Environment → Add environment variable**: key `USAGE_FIRESTORE_CREDENTIALS`, value = the whole contents of the JSON file. (A path to a Render *secret file* such as `/etc/secrets/usage.json` also works.) Save; Render redeploys.
+4. Open 🛠️ Admin → 📈 Usage: the caption should say *History saved to Firestore*.
+
+Counts are saved once a minute and when the server shuts down, as atomic increments in collection `usage_daily` (one document per UTC day). Unique visitors are counted from a per-browser-session id sent by the Streamlit app (`X-Visitor-Id`), or address + user agent for direct API callers, stored only as a 16-character hash keyed with `USAGE_SALT` (falls back to `SECRET_KEY`/`ADMIN_TOKEN`) that changes every day, so no IP addresses are stored and visitors cannot be followed across days. Uptime pings, `/health`, the docs and admin calls are not counted.
 
 ## Running without anyone's laptop
 

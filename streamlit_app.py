@@ -20,11 +20,22 @@ if 'user_name' not in st.session_state:
     st.session_state.user_name = None
 
 # ============= HELPER FUNCTIONS =============
+if 'visitor_id' not in st.session_state:
+    # Anonymous id for this browser session, so the owner's usage page can count
+    # unique visitors (the API only keeps a daily-rotating hash of it).
+    import uuid
+    st.session_state.visitor_id = uuid.uuid4().hex
+
+
+def visitor_headers():
+    return {"X-Visitor-Id": st.session_state.visitor_id}
+
+
 def get_headers():
     """Get request headers with auth token"""
     if st.session_state.token:
-        return {"Authorization": f"Bearer {st.session_state.token}"}
-    return {}
+        return {"Authorization": f"Bearer {st.session_state.token}", **visitor_headers()}
+    return visitor_headers()
 
 API_TIMEOUT = 90  # the free Render API can take ~1 minute to wake from sleep
 
@@ -533,7 +544,7 @@ def match_page():
                 resp = requests.post(
                     f"{API_BASE_URL}/match",
                     json={"resume_text": cv_text, "job_description": jd_text},
-                    timeout=120,
+                    headers=visitor_headers(), timeout=120,
                 )
             except Exception as e:
                 st.error(f"Could not reach the matching service: {e}")
@@ -626,7 +637,7 @@ def rank_section():
         with st.spinner("Ranking… (the free server can take up to a minute to wake up)"):
             try:
                 resp = requests.post(f"{API_BASE_URL}/match/rank/files", data={"job_description": jd_text},
-                                     files=payload, timeout=300)
+                                     files=payload, headers=visitor_headers(), timeout=300)
             except Exception as e:
                 st.error(f"Could not reach the matching service: {e}")
                 return
@@ -672,6 +683,58 @@ def admin_call(method, path, **kwargs):
     return r.ok, body if r.ok else body.get("detail", f"HTTP {r.status_code}")
 
 
+FEATURE_LABELS = {"cv_matches": "CV matches", "cv_rankings": "CV rankings", "job_searches": "Job searches",
+                  "resume_uploads": "Resume uploads", "jobs_tracked": "Jobs tracked", "signups": "Sign-ups",
+                  "logins": "Logins"}
+
+
+def usage_section(pd):
+    """Daily usage history (kept across restarts when Firestore is connected)."""
+    days = st.radio("Period", [7, 30, 90], index=1, horizontal=True, key="adm_days",
+                    format_func=lambda d: f"Last {d} days")
+    ok, u = admin_call("GET", "/usage", params={"days": days})
+    if not ok:
+        st.error(u)
+        return
+    store = u["store"]
+    if store["backend"] == "firestore":
+        saved = (datetime.fromtimestamp(store["last_saved"]).strftime("%H:%M:%S")
+                 if store["last_saved"] else "not yet")
+        st.caption(f"History saved to Firestore every {store['save_every_seconds']}s · last saved {saved} · days in UTC")
+    else:
+        st.warning("Usage history is in memory and is lost when the server restarts. "
+                   "Set USAGE_FIRESTORE_CREDENTIALS in Render to keep it (see README).")
+    if store.get("last_error"):
+        st.error(f"Last save error: {store['last_error']}")
+
+    t = u["totals"]
+    m = st.columns(5)
+    m[0].metric("Visitor-days", t["visitor_days"], help="Distinct visitors per day, added up over the period")
+    m[1].metric("CV matches", t["cv_matches"] + t["cv_rankings"])
+    m[2].metric("Job searches", t["job_searches"])
+    m[3].metric("Sign-ups", t["signups"])
+    m[4].metric("Server errors", t["errors_5xx"])
+
+    df = pd.DataFrame(u["days"])
+    df["date"] = pd.to_datetime(df["date"])
+    if df[["requests", "unique_visitors"]].to_numpy().sum() == 0:
+        st.info("No usage recorded in this period yet.")
+        return
+    st.markdown("**Visitors and requests per day**")
+    st.line_chart(df.rename(columns={"unique_visitors": "Visitors", "requests": "Requests"}),
+                  x="date", y=["Visitors", "Requests"])
+    st.markdown("**Feature use per day**")
+    feats = df.rename(columns=FEATURE_LABELS)
+    st.bar_chart(feats, x="date", y=[v for v in FEATURE_LABELS.values() if feats[v].sum() > 0] or ["CV matches"])
+    if df["errors_5xx"].sum():
+        st.markdown("**Server errors per day**")
+        st.bar_chart(df.rename(columns={"errors_5xx": "5xx errors"}), x="date", y="5xx errors")
+    with st.expander("Daily table"):
+        table = df.assign(date=df["date"].dt.strftime("%Y-%m-%d")).iloc[::-1]
+        st.dataframe(table.rename(columns={"unique_visitors": "visitors", **FEATURE_LABELS}),
+                     hide_index=True, use_container_width=True)
+
+
 def admin_page():
     """Owner dashboard: usage, users, logs and maintenance controls."""
     st.title("🛠️ Admin")
@@ -709,12 +772,14 @@ def admin_page():
     tabs = st.tabs(["📈 Usage", "👥 Users", "📜 Logs", "⚙️ Maintenance"])
     import pandas as pd
     with tabs[0]:
-        if stats["endpoints"]:
-            st.dataframe(pd.DataFrame(stats["endpoints"]), hide_index=True, use_container_width=True)
-        else:
-            st.info("No requests recorded since the last restart.")
-        if stats["events"]:
-            st.write("**Events since restart:** " + " · ".join(f"{k}: {v}" for k, v in stats["events"].items()))
+        usage_section(pd)
+        with st.expander("Per-endpoint speed and errors (since the last restart)"):
+            if stats["endpoints"]:
+                st.dataframe(pd.DataFrame(stats["endpoints"]), hide_index=True, use_container_width=True)
+            else:
+                st.info("No requests recorded since the last restart.")
+            if stats["events"]:
+                st.write("**Events since restart:** " + " · ".join(f"{k}: {v}" for k, v in stats["events"].items()))
 
     with tabs[1]:
         ok, users = admin_call("GET", "/users")
@@ -769,7 +834,7 @@ def show_banner():
     now = time.time()
     if now - st.session_state.get("status_checked", 0) > 60:
         try:
-            st.session_state.site_status = requests.get(f"{API_BASE_URL}/status", timeout=5).json()
+            st.session_state.site_status = requests.get(f"{API_BASE_URL}/status", headers=visitor_headers(), timeout=5).json()
         except Exception:
             st.session_state.site_status = {}
         st.session_state.status_checked = now
