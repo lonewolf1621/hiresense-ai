@@ -702,14 +702,37 @@ def rank_section():
     if not result:
         return
     import pandas as pd
-    table = pd.DataFrame([{
+    def _short_skills(skills, limit=4):
+        # Keep the cell short so the table never overflows and flickers its scrollbar;
+        # the full list is in the expander below and in the CSV.
+        if not skills:
+            return "—"
+        extra = len(skills) - limit
+        return ", ".join(skills[:limit]) + (f" +{extra} more" if extra > 0 else "")
+
+    rows = [{
         "Rank": r["rank"], "CV": r["name"], "Match %": round(r["match_score"]),
         "Skills %": None if r["skill_score"] is None else round(r["skill_score"]),
         "Semantic %": round(r["semantic_score"]),
-        "Missing skills": ", ".join(r["missing_skills"][:6]),
-    } for r in result["ranking"]])
-    st.dataframe(table, hide_index=True, use_container_width=True)
-    st.download_button("⬇️ Download ranking (CSV)", data=table.to_csv(index=False),
+        "Missing skills": r["missing_skills"],
+    } for r in result["ranking"]]
+    table = pd.DataFrame([{**row, "Missing skills": _short_skills(row["Missing skills"])} for row in rows])
+    csv_table = pd.DataFrame([{**row, "Missing skills": ", ".join(row["Missing skills"])} for row in rows])
+    st.dataframe(
+        table, hide_index=True, use_container_width=True,
+        # Fixed height (header + one row each) so no vertical scrollbar appears and resizes the table.
+        height=35 * (len(table) + 1) + 3,
+        column_config={
+            "Rank": st.column_config.NumberColumn("Rank", width="small", format="%d"),
+            "CV": st.column_config.TextColumn("CV", width="medium"),
+            "Match %": st.column_config.ProgressColumn("Match %", min_value=0, max_value=100,
+                                                       format="%d%%", width="small"),
+            "Skills %": st.column_config.NumberColumn("Skills %", width="small", format="%d%%"),
+            "Semantic %": st.column_config.NumberColumn("Semantic %", width="small", format="%d%%"),
+            "Missing skills": st.column_config.TextColumn("Missing skills", width="medium"),
+        },
+    )
+    st.download_button("⬇️ Download ranking (CSV)", data=csv_table.to_csv(index=False),
                        file_name="hiresense_ranking.csv", mime="text/csv", key="rank_dl")
     for r in result["ranking"]:
         with st.expander(f"#{r['rank']} {r['name']} — {r['match_score']:.0f}%"):
