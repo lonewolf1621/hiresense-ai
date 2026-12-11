@@ -9,6 +9,8 @@ python-multipart==0.0.6
 # Streamlit
 streamlit==1.28.1
 streamlit-option-menu==0.3.6
+# Streamlit 1.28 imports pyarrow at startup; pyarrow 18+ needs NumPy 2, but numpy is pinned to 1.26
+pyarrow==16.1.0
 
 # Firebase & GCP (Compatible versions)
 firebase-admin==6.2.0
