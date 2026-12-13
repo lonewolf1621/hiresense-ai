@@ -259,3 +259,128 @@ def test_streamlit_apptest_sample_clear_and_admin_empty_warning(monkeypatch):
     next(b for b in at.button if b.label == "Unlock").click().run(timeout=30)
     assert not at.exception
     assert "Enter the admin token." in [w.value for w in at.warning]
+
+
+def test_prose_nonsense_without_recognised_skills_is_low_evidence_confidence():
+    cv = ("The purple kettle dances quietly beside a thoughtful window while "
+          "paper clouds gather over the sleepy garden every morning.")
+    jd = ("A velvet staircase whispers gently under moonlit bridges as silver "
+          "teapots wander through the quiet orchard after midnight.")
+    result = matcher.match(cv, jd)
+    assert result["recognised_job_skills"] == 0
+    assert result["skill_score"] is None
+    assert result["low_signal"] is True
+    assert result["confidence"] == "low"
+    assert result["evidence_confidence"] == "low"
+    assert result["score_band"] == "Low confidence"
+    assert result["match_score"] <= 15
+    assert "no recognised job skills" in " ".join(result["suggestions"]).lower()
+
+
+def test_weak_real_cv_keeps_evidence_confidence_separate_from_match_quality():
+    nurse_cv = ("Registered Nurse with patient care, medication administration, "
+                "clinical documentation, safeguarding and ward teamwork experience. "
+                "Assessed patients and maintained accurate clinical records every shift.")
+    result = matcher.match(nurse_cv, JD)
+    assert result["match_score"] < 35
+    assert result["evidence_confidence"] in {"medium", "high"}
+    assert result["low_signal"] is False
+
+
+def _minimal_pdf(text):
+    """Small valid one-page PDF with extractable text (no extra dependency)."""
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET".encode()
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += (f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF\n").encode()
+    return bytes(out)
+
+
+def test_pdf_resume_upload_list_view_delete_demo_mode():
+    headers = _auth()
+    pdf = _minimal_pdf("Data Analyst CV Python SQL Power BI Excel A/B testing stakeholder communication")
+    r = client.post(
+        "/api/resumes/upload", headers=headers,
+        data={"name": "PDF Data Analyst CV", "isPrimary": "true"},
+        files={"file": ("cv.pdf", pdf, "application/pdf")})
+    assert r.status_code == 200, r.text
+    resume = r.json()["resume"]
+    assert resume["filename"] == "cv.pdf"
+    assert resume["isPrimary"] is True
+    assert "Power BI" in resume["text"]
+    assert resume["gcsUrl"] is None
+
+    listed = client.get("/api/resumes", headers=headers).json()["resumes"]
+    assert [item["id"] for item in listed] == [resume["id"]]
+    assert "Power BI" in listed[0]["text"]  # View/preview data path
+
+    assert client.delete(f"/api/resumes/{resume['id']}", headers=headers).status_code == 200
+    assert client.get("/api/resumes", headers=headers).json()["resumes"] == []
+
+
+def test_streamlit_email_auth_cleaning_expander_and_registration_helpers():
+    import streamlit_app
+
+    assert streamlit_app._is_valid_email("dummy@example.com")
+    assert streamlit_app._is_valid_email(" dummy+test@example.co.uk ")
+    assert not streamlit_app._is_valid_email("not-an-email")
+    assert not streamlit_app._is_valid_email("dummy@")
+    assert not streamlit_app._is_valid_email("dummy@example")
+
+    assert streamlit_app._auth_failure_message(401, "Invalid token", True, "/profile")
+    assert streamlit_app._auth_failure_message(401, "Account no longer exists", True, "/applications")
+    assert streamlit_app._auth_failure_message(401, "Invalid credentials", True, "/auth/login") is None
+    assert streamlit_app._auth_failure_message(401, "Invalid token", False, "/profile") is None
+    assert streamlit_app._auth_failure_message(500, "Invalid token", True, "/profile") is None
+
+    cleaned = streamlit_app._clean_job_description(
+        "&lt;p&gt;About &amp;amp; role&lt;/p&gt;&lt;ul&gt;&lt;li&gt;SQL&lt;/li&gt;&lt;/ul&gt;"
+        "&lt;script&gt;bad()&lt;/script&gt;")
+    assert cleaned == "About & role\n\n• SQL"
+
+    state = {}
+    assert streamlit_app._job_expanded("job-1", state) is False
+    streamlit_app._mark_job_expanded("job-1", state)
+    assert streamlit_app._job_expanded("job-1", state) is True
+    assert streamlit_app._job_expanded("job-2", state) is False
+
+    key = streamlit_app._registration_attempt_key(" Dummy ", "DUMMY@example.com", " 123 ", "password-1")
+    assert key == streamlit_app._registration_attempt_key("dummy", "dummy@example.com", "123", "password-1")
+    assert key != streamlit_app._registration_attempt_key("dummy", "dummy@example.com", "123", "password-2")
+
+
+def test_streamlit_login_invalid_email_is_specific(monkeypatch):
+    import requests
+    from streamlit.testing.v1 import AppTest
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {}
+
+    monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResponse())
+    at = AppTest.from_file("streamlit_app.py").run(timeout=30)
+    next(x for x in at.text_input if x.key == "login_email").set_value("not-an-email")
+    next(x for x in at.text_input if x.key == "login_password").set_value("wrong-password")
+    next(b for b in at.button if b.label == "🔓 Login").click().run(timeout=30)
+    assert not at.exception
+    assert "Enter a valid email address." in [w.value for w in at.warning]

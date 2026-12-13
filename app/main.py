@@ -849,6 +849,7 @@ def _rank(cvs: List[Dict[str, str]], job_description: str) -> Dict:
             "matched_skills": r["matched_skills"],
             "missing_skills": r["missing_skills"],
             "confidence": r.get("confidence"),
+            "evidence_confidence": r.get("evidence_confidence", r.get("confidence")),
             "score_band": r.get("score_band"),
             "low_signal": r.get("low_signal", False),
             "top_evidence": r["evidence"][:3],
