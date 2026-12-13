@@ -492,13 +492,17 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
     cv_quality = signal_quality(resume_text)
     jd_quality = signal_quality(jd_text)
     min_quality = min(cv_quality, jd_quality)
-    low_signal = min_quality < 0.50
+    # No recognised job skills means the headline skill-coverage component is
+    # unavailable. That is low evidence confidence even when the prose itself
+    # looks fluent (for example, two unrelated nonsense paragraphs), so cap
+    # the score rather than presenting a medium-confidence semantic result.
+    low_signal = min_quality < 0.50 or not jd_skills
     if low_signal:
         overall = min(overall, 0.15)
         confidence = "low"
         for item in evidence:
             item["strength"] = "low confidence"
-    elif min_quality < 0.68 or not jd_skills:
+    elif min_quality < 0.68:
         confidence = "medium"
     else:
         confidence = "high"
@@ -507,10 +511,18 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
 
     suggestions: List[str] = []
     if low_signal:
-        suggestions.append(
-            "Low-confidence result: one or both texts contain too little recognisable "
-            "CV/job language. Paste the full CV and job description and run it again."
-        )
+        if not jd_skills:
+            suggestions.append(
+                "Low evidence confidence: no recognised job skills were found, so "
+                "recognised-skill coverage is not available and the score is capped. "
+                "Paste the full job description, including its required skills, and run it again."
+            )
+        else:
+            suggestions.append(
+                "Low evidence confidence: one or both texts contain too little recognisable "
+                "CV/job language, so the score is capped. Paste the full CV and job "
+                "description and run it again."
+            )
     if missing:
         suggestions.append(
             "Only if this is true and you can evidence it, name these explicitly in your CV: "
@@ -542,6 +554,9 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
         "model": MODEL_NAME if method == "embeddings" else None,
         "weights": {"skills": SKILL_WEIGHT, "semantic": SEMANTIC_WEIGHT},
         "confidence": confidence,
+        # Clearer name for UIs: this describes how much recognisable evidence
+        # supports the calculation, not how good the match itself is.
+        "evidence_confidence": confidence,
         "confidence_score": pct(min_quality),
         "score_band": _score_band(match_score, confidence),
         "low_signal": low_signal,

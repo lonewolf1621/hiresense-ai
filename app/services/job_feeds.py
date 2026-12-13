@@ -15,6 +15,7 @@ remote, description (plain text), url, source, posted, salary.
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import os
 import re
 import threading
@@ -132,17 +133,42 @@ _cache_lock = threading.Lock()
 
 
 def html_to_text(html: str) -> str:
+    """Convert feed HTML (including entity-encoded HTML) to safe plain text.
+
+    Some feeds, notably Adzuna, return descriptions such as
+    ``&lt;p&gt;About &amp;amp; role&lt;/p&gt;``.  BeautifulSoup alone treats
+    that as literal text, so unescape first (repeatedly, for double-encoded
+    payloads), remove executable/non-content elements, then preserve basic
+    paragraph and bullet structure.
+    """
     if not html:
         return ""
-    soup = BeautifulSoup(html, "lxml")
+    text = str(html)
+    for _ in range(3):
+        unescaped = html_lib.unescape(text)
+        if unescaped == text:
+            break
+        text = unescaped
+    soup = BeautifulSoup(text, "lxml")
+    for tag in soup.find_all(["script", "style", "noscript", "iframe", "svg", "head"]):
+        tag.decompose()
     for li in soup.find_all("li"):
         li.insert_before("\n• ")
-    for tag in soup.find_all(["p", "br", "div", "h1", "h2", "h3", "h4", "ul", "ol"]):
+    for tag in soup.find_all(["p", "br", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+                              "ul", "ol", "tr", "blockquote", "section", "article"]):
         tag.insert_after("\n")
     text = soup.get_text()
+    # A final unescape handles entities that were intentionally nested in
+    # text nodes; then collapse only horizontal whitespace and blank lines.
+    text = html_lib.unescape(text)
     text = re.sub(r"[ \t\xa0]+", " ", text)
-    text = re.sub(r"\n\s*\n+", "\n\n", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+# Descriptive alias used at search/display boundaries.
+clean_job_description = html_to_text
 
 
 def _job_id(source: str, key: str) -> str:
@@ -538,6 +564,10 @@ def search(keyword: str, location: str = "", source: Optional[str] = None,
                     if fit:
                         salary_country = j.get("country") or (country if name == "adzuna" else None)
                         kept.append({**j, "fit": fit, "relevance_score": score,
+                                     "title": clean_job_description(j.get("title", "")),
+                                     "company": clean_job_description(j.get("company", "")),
+                                     "location": clean_job_description(j.get("location", "")),
+                                     "description": clean_job_description(j.get("description", "")),
                                      "salary": normalise_salary(j.get("salary", ""), salary_country)})
                 found = kept
                 jobs.extend(found)

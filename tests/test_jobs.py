@@ -158,3 +158,22 @@ def test_salary_normalisation_formats_or_omits():
     assert job_feeds.normalise_salary("$25 per hour") == "$25/hour"
     assert job_feeds.normalise_salary("Competitive", "gb") == ""
     assert job_feeds.normalise_salary("2026", "gb") == ""  # bare year-like values are not trusted
+
+
+def test_html_to_text_unescapes_encoded_markup_and_removes_scripts():
+    encoded = (
+        "&lt;p&gt;About &amp;amp; the role&lt;/p&gt;"
+        "&lt;ul&gt;&lt;li&gt;Python &amp;amp; SQL&lt;/li&gt;"
+        "&lt;li&gt;Power BI&lt;/li&gt;&lt;/ul&gt;"
+        "&lt;script&gt;alert('x')&lt;/script&gt;"
+        "&lt;p&gt;Second paragraph&lt;br&gt;Next line&lt;/p&gt;"
+    )
+    text = job_feeds.html_to_text(encoded)
+    assert "About & the role" in text
+    assert "• Python & SQL" in text
+    assert "• Power BI" in text
+    assert "Second paragraph\nNext line" in text
+    assert "<p>" not in text and "&lt;" not in text and "alert" not in text
+
+    double_encoded = "&amp;lt;p&amp;gt;Data &amp;amp;amp; Analytics&amp;lt;/p&amp;gt;"
+    assert job_feeds.clean_job_description(double_encoded) == "Data & Analytics"

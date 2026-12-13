@@ -1,6 +1,8 @@
 import hashlib
+import html as html_lib
 from pathlib import Path
 import io
+import re
 import streamlit as st
 import requests
 import json
@@ -100,6 +102,83 @@ def _filtered_applications(apps, status_filter):
     return [a for a in apps if a.get("status") == status_filter]
 
 
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _is_valid_email(email):
+    return bool(_EMAIL_RE.match((email or "").strip()))
+
+
+def _auth_failure_message(status_code, detail, had_token, endpoint):
+    """Message for an expired/invalid account token, or None if not auth expiry.
+
+    Login/register/password-reset 401s are ordinary credential failures and
+    must not clear a session or be described as an expired demo account.
+    """
+    if status_code != 401 or not had_token:
+        return None
+    if (endpoint or "").startswith(("/auth/login", "/auth/register", "/auth/password-reset")):
+        return None
+    detail_text = str(detail or "")
+    if detail_text not in {
+        "Invalid token", "Token expired", "Not authenticated",
+        "Account no longer exists", "Your password was changed. Please log in again.",
+    }:
+        return None
+    return ("Your session has expired or the demo server restarted and reset demo accounts. "
+            "Please log in again; if this was a demo account, register again.")
+
+
+def _handle_auth_failure(status_code, detail, endpoint):
+    """Clear a dead account session and return to login; returns True if handled."""
+    message = _auth_failure_message(
+        status_code, detail, bool(st.session_state.get("token")), endpoint)
+    if not message:
+        return False
+    _set_flash(message, "warning")
+    _clear_session_state(st.session_state)
+    st.rerun()
+    return True  # pragma: no cover - st.rerun raises in Streamlit
+
+
+def _clean_job_description(text):
+    """Defensive display cleanup for entity-encoded HTML from any job feed."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    for _ in range(3):
+        unescaped = html_lib.unescape(cleaned)
+        if unescaped == cleaned:
+            break
+        cleaned = unescaped
+    # Remove executable/non-content blocks before generic tag stripping.
+    cleaned = re.sub(r"<(script|style|noscript|iframe|svg|head)\b[^>]*>.*?</\1\s*>",
+                     "", cleaned, flags=re.I | re.S)
+    cleaned = re.sub(r"<li\b[^>]*>", "\n• ", cleaned, flags=re.I)
+    cleaned = re.sub(r"</li\s*>", "\n", cleaned, flags=re.I)
+    cleaned = re.sub(r"<br\s*/?>", "\n", cleaned, flags=re.I)
+    cleaned = re.sub(r"</(p|div|h[1-6]|ul|ol|tr|blockquote|section|article)\s*>",
+                     "\n", cleaned, flags=re.I)
+    cleaned = re.sub(r"<[^>]+>", "", cleaned)
+    cleaned = html_lib.unescape(cleaned)
+    cleaned = re.sub(r"[ \t\xa0]+", " ", cleaned)
+    cleaned = re.sub(r" *\n *", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def _mark_job_expanded(job_id, state=None):
+    (st.session_state if state is None else state)["expanded_job_id"] = job_id
+
+
+def _job_expanded(job_id, state=None):
+    return (st.session_state if state is None else state).get("expanded_job_id") == job_id
+
+
+def _registration_attempt_key(name, email, phone, password):
+    return _hash_text(name.strip().lower(), email.strip().lower(), phone.strip(), password)
+
+
 PROFILE_ROLE_OPTIONS = ["ML Engineer", "AI Engineer", "Data Scientist", "Data Analyst",
                         "Data Engineer", "Software Engineer", "Senior Developer", "Tech Lead",
                         "Architect", "Manager", "Freelancer"]
@@ -143,6 +222,7 @@ def api_call(method, endpoint, data=None):
         detail = response.text or f"HTTP {response.status_code}"
     if isinstance(detail, list):  # FastAPI validation errors
         detail = "; ".join(f"{d.get('loc', [''])[-1]}: {d.get('msg')}" for d in detail)
+    _handle_auth_failure(response.status_code, detail, endpoint)
     return False, detail
 
 # ============= AUTH PAGES =============
@@ -156,6 +236,8 @@ def forgot_password_box():
                     email = email.strip()
                     if not email:
                         st.warning("Enter the email you registered with.")
+                    elif not _is_valid_email(email):
+                        st.warning("Enter a valid email address.")
                     else:
                         with st.spinner("Sending… (up to a minute if the server was asleep)"):
                             ok, resp = api_call("POST", "/auth/password-reset/request", {"email": email})
@@ -216,7 +298,9 @@ def login_page():
                 login_clicked = st.form_submit_button("🔓 Login", use_container_width=True)
             if login_clicked:
                 email = email.strip()
-                if email and password:
+                if email and not _is_valid_email(email):
+                    st.warning("Enter a valid email address.")
+                elif email and password:
                     with st.spinner("Logging in… (up to a minute if the server was asleep)"):
                         success, response = api_call("POST", "/auth/login", {
                             "email": email,
@@ -256,7 +340,15 @@ def login_page():
                 register_clicked = st.form_submit_button("✍️ Register", use_container_width=True)
             if register_clicked:
                 name, reg_email, phone = name.strip(), reg_email.strip(), phone.strip()
-                if name and "@" in reg_email and len(reg_password) >= 8:
+                attempt_key = _registration_attempt_key(name, reg_email, phone, reg_password)
+                if st.session_state.get("token"):
+                    # Enter + click can queue a second form submission after the
+                    # first has already created the account and signed in.
+                    _set_flash("✅ You are already signed in.")
+                    st.rerun()
+                elif st.session_state.get("registration_completed_key") == attempt_key:
+                    st.info("This registration was already submitted. Log in with the email and password you chose.")
+                elif name and _is_valid_email(reg_email) and len(reg_password) >= 8:
                     with st.spinner("Creating your account… (up to a minute if the server was asleep)"):
                         success, response = api_call("POST", "/auth/register", {
                             "name": name,
@@ -264,20 +356,22 @@ def login_page():
                             "password": reg_password,
                             "phone": phone
                         })
-                    
                     if success:
+                        st.session_state.registration_completed_key = attempt_key
                         st.session_state.token = response.get('access_token')
                         st.session_state.user_id = response.get('user_id')
                         st.session_state.user_name = response.get('name')
-                        st.success("✅ Account created successfully!")
-                        time.sleep(1)
+                        _set_flash("✅ Account created successfully!")
                         st.rerun()
+                    elif "already exists" in str(response).lower():
+                        st.session_state.registration_completed_key = attempt_key
+                        st.warning("An account with this email already exists. Log in instead, or use Forgot password if you do not remember your password.")
                     else:
                         st.error(f"❌ Registration failed: {response}")
+                elif reg_email and not _is_valid_email(reg_email):
+                    st.warning("Enter a valid email address.")
                 elif len(reg_password) < 8:
                     st.warning("Password needs at least 8 characters.")
-                elif "@" not in reg_email:
-                    st.warning("Enter a valid email address.")
                 else:
                     st.warning("Please fill in name, email and password.")
 
@@ -442,6 +536,7 @@ def resumes_page():
                         detail = response.json().get("detail", response.text)
                     except ValueError:
                         detail = response.text or f"HTTP {response.status_code}"
+                    _handle_auth_failure(response.status_code, detail, "/resumes/upload")
                     st.error(f"❌ Upload failed: {detail}")
 
     st.markdown("---")
@@ -575,6 +670,7 @@ def jobs_page():
         resp["search_signature"] = _hash_text(keyword.strip().lower(), location.strip().lower(), country, source)
         st.session_state.job_results = resp
         st.session_state.job_scores = {}
+        st.session_state.pop("expanded_job_id", None)
 
     result = st.session_state.get("job_results")
     if not result:
@@ -630,7 +726,9 @@ def render_job(job, scores, cv_text):
     header = f"{badge}{job['title']} · {job['company']} · {job['location']}"
     if jid in scores:
         header = f"[{_rounded_percent(scores[jid]['match_score'])}% match] " + header
-    with st.expander(header):
+    # The header changes when a score badge is added, which otherwise makes
+    # Streamlit treat this as a different expander and collapse it on rerun.
+    with st.expander(header, expanded=_job_expanded(jid)):
         meta = [f"**Source:** {job['source']}"]
         if job.get("posted"):
             meta.append(f"**Posted:** {job['posted']}")
@@ -648,31 +746,39 @@ def render_job(job, scores, cv_text):
         if b2.button("✅ Applied" if tracked_status == "Applied" else "✅ Mark as applied",
                      key=f"applied_{jid}", use_container_width=True,
                      disabled=tracked_status == "Applied"):
+            _mark_job_expanded(jid)
             track_job(job, "Applied", score)
         if b3.button("⭐ Saved" if tracked_status in {"Saved", "Applied"} else "⭐ Save for later",
                      key=f"save_{jid}", use_container_width=True,
                      disabled=tracked_status in {"Saved", "Applied"}):
+            _mark_job_expanded(jid)
             track_job(job, "Saved", score)
         if b4.button("🧠 Match my CV", key=f"match_{jid}", use_container_width=True,
                      disabled=not cv_text):
+            _mark_job_expanded(jid)
             with st.spinner("Matching…"):
                 ok, m = api_call("POST", "/match", {"resume_text": cv_text,
-                                                    "job_description": job["description"][:30000]})
+                                                    "job_description": _clean_job_description(
+                                                        job.get("description", ""))[:30000]})
             if ok:
                 scores[jid] = m
+                _mark_job_expanded(jid)
                 st.rerun()
             else:
                 st.error(f"Matching failed: {m}")
 
         if jid in scores:
             m = scores[jid]
+            evidence_confidence = m.get("evidence_confidence", m.get("confidence", "—"))
             st.markdown(f"**Match {_rounded_percent(m['match_score'])}%** "
-                        f"({m.get('score_band', 'indicative')}, confidence: {m.get('confidence', '—')}) · matched: "
+                        f"({m.get('score_band', 'indicative')}, evidence confidence: {evidence_confidence}) · matched: "
                         f"{', '.join(m['matched_skills']) or '—'} · missing: {', '.join(m['missing_skills']) or '—'}")
             if m.get("low_signal"):
-                st.warning("Low-confidence match: the CV or job text has too little recognisable signal.")
+                st.warning("Low evidence confidence: too little recognisable skill/CV/job signal, "
+                           "so this score is capped and should not be treated as a real fit score.")
 
-        st.text_area("Job description", job.get("description") or "No description provided.",
+        st.text_area("Job description",
+                     _clean_job_description(job.get("description", "")) or "No description provided.",
                      height=320, disabled=True, key=f"jd_{jid}")
 
 
@@ -796,7 +902,8 @@ def match_page():
     """Score a CV against a job description with the /api/match endpoint."""
     st.title("🧠 CV ↔ Job Matcher")
     st.caption("Recognised-skill coverage + semantic evidence matching. Scores are indicative, "
-               "not a hiring decision; confidence and evidence strength are shown with every result.")
+               "not a hiring decision; evidence confidence describes how recognisable the CV/job evidence is, "
+               "not how good the match is.")
     _matcher_privacy_notice()
 
     mode = st.radio("Mode", ["One CV, detailed report", "Rank several CVs for one job"],
@@ -883,10 +990,11 @@ def match_page():
 
     st.markdown("---")
     overall = _rounded_percent(result["match_score"])
-    st.subheader(f"{result.get('score_band', 'Indicative match')} · confidence: {result.get('confidence', '—')}")
+    st.subheader(f"{result.get('score_band', 'Indicative match')} · evidence confidence: "
+                 f"{result.get('evidence_confidence', result.get('confidence', '—'))}")
     if result.get("low_signal"):
-        st.warning("Low-confidence result: one or both texts contain too little recognisable CV/job "
-                   "language, so the score is capped and should not be treated as a real fit score.")
+        st.warning("Low evidence confidence: too little recognisable skill/CV/job signal, "
+                   "so the score is capped and should not be treated as a real fit score.")
     m1, m2, m3 = st.columns(3)
     m1.metric("Overall match", f"{overall}%")
     m2.metric("Recognised-skill coverage",
@@ -939,7 +1047,8 @@ def match_report(result):
         "# HireSense match report", "",
         f"- Overall match: {_rounded_percent(result['match_score'])}%",
         f"- Score band: {result.get('score_band', 'Indicative match')}",
-        f"- Confidence: {result.get('confidence', '—')}",
+        f"- Evidence confidence: {result.get('evidence_confidence', result.get('confidence', '—'))} "
+        "(how recognisable the evidence is, not match quality)",
         "- Recognised-skill coverage: " + (
             "n/a" if result.get("skill_score") is None
             else f"{_rounded_percent(result['skill_score'])}%"),
@@ -1025,7 +1134,7 @@ def rank_section():
 
     rows = [{
         "Rank": r["rank"], "CV": r["name"], "Match %": _rounded_percent(r["match_score"]),
-        "Confidence": r.get("confidence") or "—",
+        "Evidence confidence": r.get("evidence_confidence", r.get("confidence")) or "—",
         "Skills %": None if r["skill_score"] is None else _rounded_percent(r["skill_score"]),
         "Semantic %": _rounded_percent(r["semantic_score"]),
         "Missing skills": r["missing_skills"],
@@ -1040,7 +1149,7 @@ def rank_section():
             "CV": st.column_config.TextColumn("CV", width="medium"),
             "Match %": st.column_config.ProgressColumn("Match %", min_value=0, max_value=100,
                                                        format="%d%%", width="small"),
-            "Confidence": st.column_config.TextColumn("Confidence", width="small"),
+            "Evidence confidence": st.column_config.TextColumn("Evidence confidence", width="medium"),
             "Skills %": st.column_config.NumberColumn("Skills %", width="small", format="%d%%"),
             "Semantic %": st.column_config.NumberColumn("Semantic %", width="small", format="%d%%"),
             "Missing skills": st.column_config.TextColumn("Missing skills", width="medium"),
@@ -1050,9 +1159,10 @@ def rank_section():
                        file_name="hiresense_ranking.csv", mime="text/csv", key="rank_dl")
     for r in result["ranking"]:
         with st.expander(f"#{r['rank']} {r['name']} — {_rounded_percent(r['match_score'])}% "
-                         f"({r.get('score_band', 'indicative')}, confidence: {r.get('confidence', '—')})"):
+                         f"({r.get('score_band', 'indicative')}, evidence confidence: "
+                         f"{r.get('evidence_confidence', r.get('confidence', '—'))})"):
             if r.get("low_signal"):
-                st.warning("Low-confidence result for this CV/job pair.")
+                st.warning("Low evidence confidence for this CV/job pair; score capped.")
             st.write("**Matched:** " + (", ".join(r["matched_skills"]) or "—"))
             st.write("**Missing:** " + (", ".join(r["missing_skills"]) or "—"))
             for ev in r.get("top_evidence", []):
