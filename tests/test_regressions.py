@@ -201,3 +201,61 @@ def test_admin_empty_and_invalid_token_rejected(monkeypatch):
     admin._failures.clear()
     assert client.get("/api/admin/stats", headers={"X-Admin-Token": "wrong-token-value-123456"}).status_code == 401
     admin._failures.clear()
+
+
+def test_streamlit_helpers_empty_filter_profile_options_and_logout_state():
+    import streamlit_app
+
+    apps = [{"id": "1", "status": "Applied"}, {"id": "2", "status": "Saved"}]
+    assert streamlit_app._filtered_applications(apps, "Interview") == []
+    assert streamlit_app._filtered_applications(apps, "Saved") == [apps[1]]
+    assert "Data Analyst" in streamlit_app.PROFILE_ROLE_OPTIONS
+    assert "London" in streamlit_app.PROFILE_CITY_OPTIONS
+
+    state = {
+        "visitor_id": "visitor", "api_wake_started": True,
+        "site_status": {"maintenance_banner": ""}, "status_checked": 123,
+        "flash_message": ("success", "Logged out"), "token": "secret-token",
+        "user_id": "u1", "user_name": "Dummy", "admin_token": "admin",
+        "job_results": {"jobs": []}, "match_cv_text": "private CV",
+        "login_password": "password", "confirm_delete_resume_id": "r1",
+    }
+    streamlit_app._clear_session_state(state)
+    assert state["visitor_id"] == "visitor"
+    assert state["flash_message"] == ("success", "Logged out")
+    assert state["token"] is None and state["user_id"] is None and state["user_name"] is None
+    assert not ({"admin_token", "job_results", "match_cv_text", "login_password",
+                 "confirm_delete_resume_id"} & set(state))
+
+
+def test_streamlit_apptest_sample_clear_and_admin_empty_warning(monkeypatch):
+    import requests
+    from streamlit.testing.v1 import AppTest
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {}
+
+    monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResponse())
+    at = AppTest.from_file("streamlit_app.py").run(timeout=30)
+    assert not at.exception
+    assert {"🔓 Login", "✍️ Register", "Try sample CV + job",
+            "Clear CV, job and result", "Unlock"} <= {b.label for b in at.button}
+
+    next(b for b in at.button if b.label == "Try sample CV + job").click().run(timeout=30)
+    assert not at.exception
+    assert at.session_state["match_uploader_version"] == 1
+    assert "Data Analyst" in next(x.value for x in at.text_area if x.key == "match_cv_text")
+    assert "Data Analyst" in next(x.value for x in at.text_area if x.key == "shared_jd_text")
+
+    next(b for b in at.button if b.label == "Clear CV, job and result").click().run(timeout=30)
+    assert not at.exception
+    assert at.session_state["match_uploader_version"] == 2
+    assert next(x.value for x in at.text_area if x.key == "match_cv_text") == ""
+    assert next(x.value for x in at.text_area if x.key == "shared_jd_text") == ""
+
+    next(b for b in at.button if b.label == "Unlock").click().run(timeout=30)
+    assert not at.exception
+    assert "Enter the admin token." in [w.value for w in at.warning]
