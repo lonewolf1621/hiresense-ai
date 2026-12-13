@@ -26,10 +26,10 @@ flowchart LR
     SC --> OUT[Score, matched / missing skills,<br/>evidence, suggestions]
 ```
 
-1. **Skill extraction** from both texts against a curated vocabulary of 75 skills (plus 36 aliases), with aliases (`k8s` → kubernetes, `sklearn` → scikit-learn, "retrieval-augmented generation" → RAG) and guards against ordinary words (`go`, `rest`, `node`) being read as skills.
+1. **Skill extraction** from both texts against a curated vocabulary of 179 skills (plus 72 aliases), with aliases (`k8s` → kubernetes, `sklearn` → scikit-learn, "retrieval-augmented generation" → RAG) and guards against ordinary words (`go`, `rest`, `node`) being read as skills.
 2. **Requirement filtering:** job-advert boilerplate (company intro, benefits) is skipped; only requirement and duty sentences are scored.
 3. **Retrieval:** the CV is split into bullets/sentences and embedded with the `all-MiniLM-L6-v2` Sentence Transformer (384 dimensions), run through ONNX Runtime via `fastembed` so it fits a 512 MB instance without PyTorch. The chunks go into a FAISS inner-product index, and each job requirement retrieves the CV line that supports it best.
-4. **Scoring:** `match = 0.6 × skill coverage + 0.4 × semantic coverage`, where semantic coverage is the mean calibrated similarity of the best evidence per requirement. If the model cannot load, the service falls back to lexical similarity and says so in the response (`"method": "lexical"`).
+4. **Scoring:** `match = 0.6 × recognised-skill coverage + 0.4 × semantic coverage`, where semantic coverage is the mean calibrated similarity of the best evidence per requirement. Responses also include `confidence`, `score_band`, `low_signal` and evidence `strength`; gibberish/low-signal text is capped and marked low confidence instead of being presented as a meaningful fit. Evidence is shown in job-description order. If the model cannot load, the service falls back to lexical similarity and says so in the response (`"method": "lexical"`).
 
 ## API
 
@@ -46,7 +46,7 @@ flowchart LR
 | `POST` | `/api/jobs/search` | Bearer | `{keyword, country?, location?, source?}` → live jobs with full descriptions (Remotive, Arbeitnow, optional Adzuna) plus search links for the country's main job sites (India: LinkedIn, Naukri, Indeed, foundit, Internshala, Shine; UK: LinkedIn, Indeed, Reed, Totaljobs, CV-Library) |
 | `GET/POST/PUT/DELETE` | `/api/applications…` | Bearer | Track jobs you applied to or saved; statuses Saved → Applied → Interview → Offer / Rejected |
 | `GET/PUT` | `/api/profile` | Bearer | Profile |
-| `POST/GET/DELETE` | `/api/resumes…` | Bearer | CV upload to Cloud Storage, list, delete |
+| `POST/GET/DELETE` | `/api/resumes…` | Bearer | CV upload (PDF/DOCX/TXT, max 5 MB), list/preview extracted text, delete; demo mode stores in memory, Firebase mode uses private Cloud Storage |
 | `POST/GET/PUT` | `/api/applications…` | Bearer | Application tracking |
 | `GET` | `/health` | none | Status, Firebase and matcher state |
 
@@ -78,7 +78,7 @@ curl -X POST https://hiresense-ai-3k4d.onrender.com/api/match \
 
 ### Regression tests
 
-- `python evaluate.py` scores skill extraction on [`data/eval/skill_extraction.json`](data/eval/skill_extraction.json): 40 hand-labelled sentences (90 skill mentions) including traps such as C++/C#, Node.js, "sentence-transformers" vs "transformers", and English uses of *go* and *rest*. All pass; the set was written alongside the extractor, so it is a regression suite that CI enforces (F1 ≥ 0.90), not a benchmark.
+- `python evaluate.py` scores skill extraction on [`data/eval/skill_extraction.json`](data/eval/skill_extraction.json): 40 hand-labelled sentences (95 skill mentions) including traps such as C++/C#, Node.js, "sentence-transformers" vs "transformers", and English uses of *go* and *rest*. All pass; the set was written alongside the extractor, so it is a regression suite that CI enforces (F1 ≥ 0.90), not a benchmark.
 - `pytest -q` covers the matcher (scoring, boilerplate filtering, empty inputs) and the API (register → login → profile, wrong passwords, duplicate emails, token checks, `/api/match`, `/api/match/file`, CV ranking).
 
 ## Security
@@ -168,8 +168,8 @@ benchmarks/                  Public fit benchmark, feature experiment and result
 ## Limitations and roadmap
 
 - **Job search** uses public feeds: Remotive (remote jobs worldwide) and Arbeitnow (Europe) need no key; UK, US, India and other on-site jobs come from Adzuna when `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` are set. Adzuna returns shortened descriptions. The older Indeed/Naukri/Internshala scrapers in `scrapers/` are not used.
-- **Dashboard** figures are placeholders until Firebase is connected.
-- **Skill vocabulary** is tech-focused (75 skills); non-technical roles rely on the semantic score.
+- **Demo storage:** without Firebase, accounts, profiles, resumes and applications are kept in API memory and reset on restart; resume previews use extracted text and no public file URL is created.
+- **Skill vocabulary** covers 179 recognised skills, mainly tech/data/business with some healthcare terms; unrecognised requirements rely on the semantic score and are labelled as such.
 - Planned: a learned fit model on top of the current signals (benchmarked at ROC-AUC 0.59 vs 0.55), and optional LLM re-ranking of the top requirements.
 
 ## License

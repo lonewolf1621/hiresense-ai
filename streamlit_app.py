@@ -1,3 +1,6 @@
+import hashlib
+from pathlib import Path
+import io
 import streamlit as st
 import requests
 import json
@@ -38,6 +41,22 @@ def get_headers():
     return visitor_headers()
 
 API_TIMEOUT = 90  # the free Render API can take ~1 minute to wake from sleep
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+
+
+def _hash_text(*parts):
+    return hashlib.sha256("\0".join(str(x or "") for x in parts).encode("utf-8")).hexdigest()
+
+
+def _file_signature(uploaded):
+    if uploaded is None:
+        return None
+    data = uploaded.getvalue()
+    return (uploaded.name, len(data), hashlib.sha256(data).hexdigest())
+
+
+def _rounded_percent(value):
+    return int(round(float(value or 0)))
 
 
 def wake_api():
@@ -47,8 +66,14 @@ def wake_api():
     st.session_state.api_wake_started = True
     import threading
     root = API_BASE_URL[:-4] if API_BASE_URL.endswith("/api") else API_BASE_URL
-    threading.Thread(target=lambda: requests.get(f"{root}/health", timeout=API_TIMEOUT),
-                     daemon=True).start()
+
+    def _wake():
+        try:
+            requests.get(f"{root}/health", timeout=API_TIMEOUT)
+        except requests.exceptions.RequestException:
+            pass
+
+    threading.Thread(target=_wake, daemon=True).start()
 
 
 def api_call(method, endpoint, data=None):
@@ -80,6 +105,7 @@ def forgot_password_box():
             with st.form("reset_request"):
                 email = st.text_input("Your account email", placeholder="your@email.com")
                 if st.form_submit_button("Email me a reset code", use_container_width=True):
+                    email = email.strip()
                     if not email:
                         st.warning("Enter the email you registered with.")
                     else:
@@ -139,6 +165,7 @@ def login_page():
             password = st.text_input("Password", type="password", placeholder="Enter password")
             
             if st.button("🔓 Login", use_container_width=True, key="login_btn"):
+                email = email.strip()
                 if email and password:
                     with st.spinner("Logging in… (up to a minute if the server was asleep)"):
                         success, response = api_call("POST", "/auth/login", {
@@ -162,7 +189,7 @@ def login_page():
             
             st.markdown("---")
             st.markdown("### Don't have an account?")
-            st.write("Create one below 👇")
+            st.write("Create one in the Create New Account section.")
         
         with col2:
             st.markdown("---")
@@ -176,7 +203,8 @@ def login_page():
                        "The CV matcher needs no account.")
             
             if st.button("✍️ Register", use_container_width=True, key="register_btn"):
-                if name and reg_email and reg_password:
+                name, reg_email, phone = name.strip(), reg_email.strip(), phone.strip()
+                if name and "@" in reg_email and len(reg_password) >= 8:
                     with st.spinner("Creating your account… (up to a minute if the server was asleep)"):
                         success, response = api_call("POST", "/auth/register", {
                             "name": name,
@@ -194,15 +222,22 @@ def login_page():
                         st.rerun()
                     else:
                         st.error(f"❌ Registration failed: {response}")
+                elif len(reg_password) < 8:
+                    st.warning("Password needs at least 8 characters.")
+                elif "@" not in reg_email:
+                    st.warning("Enter a valid email address.")
                 else:
-                    st.warning("Please fill in all fields")
+                    st.warning("Please fill in name, email and password.")
 
 # ============= DASHBOARD PAGES =============
 def dashboard_page():
     """Main dashboard"""
     st.title(f"👋 Welcome, {st.session_state.user_name}!")
     ok, resp = api_call("GET", "/applications")
-    apps = resp.get("applications", []) if ok else []
+    if not ok:
+        st.error(f"Could not load your dashboard: {resp}")
+        return
+    apps = resp.get("applications", [])
     scored = [a["matchScore"] for a in apps if a.get("matchScore") is not None]
 
     c1, c2, c3, c4 = st.columns(4)
@@ -239,10 +274,15 @@ def profile_page():
             phone = st.text_input("Phone", value=response.get('phone', ''))
         
         with col2:
-            experience = st.number_input("Years of Experience", min_value=0, max_value=50, value=profile.get('experience', 0))
+            experience = st.number_input("Years of Experience", min_value=0, max_value=50,
+                                         value=int(profile.get('experience', 0) or 0), step=1)
+            skill_options = ["Python", "SQL", "Excel", "Power BI", "Tableau", "Java", "JavaScript",
+                             "TypeScript", "AWS", "Azure", "GCP", "Docker", "Kubernetes", "React",
+                             "Node.js", "Machine Learning", "Data Analysis", "ETL", "Spark",
+                             "Airflow", "dbt", "Statistics", "A/B Testing", "Stakeholder Communication"]
+            skill_options += [x for x in profile.get('skills', []) if x not in skill_options]
             skills = st.multiselect(
-                "Skills",
-                ["Python", "Java", "JavaScript", "SQL", "AWS", "Docker", "React", "Node.js", "Machine Learning"],
+                "Skills", skill_options,
                 default=profile.get('skills', [])
             )
         
@@ -251,31 +291,40 @@ def profile_page():
         col1, col2, col3 = st.columns(3)
         
         with col1:
+            role_options = ["ML Engineer", "AI Engineer", "Data Scientist", "Data Analyst",
+                            "Data Engineer", "Software Engineer", "Senior Developer", "Tech Lead",
+                            "Architect", "Manager", "Freelancer"]
+            role_options += [x for x in profile.get('targetRoles', []) if x not in role_options]
             target_roles = st.multiselect(
-                "Target Roles",
-                ["Senior Developer", "Tech Lead", "Architect", "Manager", "Freelancer"],
+                "Target Roles", role_options,
                 default=profile.get('targetRoles', [])
             )
         
         with col2:
+            city_options = ["London", "Manchester", "Birmingham", "Leeds", "Edinburgh", "Glasgow",
+                            "Bangalore", "Hyderabad", "Pune", "Delhi", "Mumbai", "Remote"]
+            city_options += [x for x in profile.get('targetCities', []) if x not in city_options]
             target_cities = st.multiselect(
-                "Target Cities",
-                ["Bangalore", "Hyderabad", "Pune", "Delhi", "Mumbai", "Remote"],
+                "Target Cities", city_options,
                 default=profile.get('targetCities', [])
             )
         
         with col3:
+            company_options = ["Google", "Microsoft", "Amazon", "Meta", "Apple", "Tesla", "Startup", "NHS", "Banking", "Consulting"]
+            company_options += [x for x in profile.get('targetCompanies', []) if x not in company_options]
             target_companies = st.multiselect(
-                "Target Companies",
-                ["Google", "Microsoft", "Amazon", "Meta", "Apple", "Tesla", "Startup"],
+                "Target Companies", company_options,
                 default=profile.get('targetCompanies', [])
             )
         
         if st.button("💾 Save Profile", use_container_width=True):
+            if not name.strip():
+                st.warning("Name is required.")
+                return
             update_data = {
-                "name": name,
-                "phone": phone,
-                "experience": experience,
+                "name": name.strip(),
+                "phone": phone.strip(),
+                "experience": int(experience),
                 "skills": skills,
                 "targetRoles": target_roles,
                 "targetCities": target_cities,
@@ -285,77 +334,115 @@ def profile_page():
             success, response = api_call("PUT", "/profile", update_data)
             
             if success:
+                st.session_state.user_name = update_data["name"]
                 st.success("✅ Profile updated successfully!")
             else:
                 st.error(f"❌ Failed to update profile: {response}")
     else:
-        st.error("Failed to load profile")
+        st.error(f"Failed to load profile: {response}")
 
 def resumes_page():
-    """Resume management page"""
+    """Resume management page (demo storage resets when the API restarts)."""
     st.title("📄 My Resumes")
-    
+    st.caption("Demo mode: resumes are kept in API memory and reset when the free server restarts. "
+               "Upload PDF, DOCX or TXT, maximum 5 MB.")
+
     col1, col2 = st.columns([3, 1])
-    
     with col1:
         st.subheader("Upload New Resume")
-    
     with col2:
-        if st.button("🔄 Refresh", use_container_width=True):
+        if st.button("🔄 Refresh", use_container_width=True, key="resumes_refresh"):
             st.rerun()
-    
-    # Upload section
-    uploaded_file = st.file_uploader("Choose a PDF or DOCX file", type=['pdf', 'docx'])
-    resume_name = st.text_input("Resume Name", placeholder="e.g., Senior_Developer_Resume")
-    is_primary = st.checkbox("Set as Primary Resume")
-    
-    if st.button("📤 Upload Resume", use_container_width=True):
-        if uploaded_file and resume_name:
+
+    uploaded_file = st.file_uploader("Choose a PDF, DOCX or TXT file", type=["pdf", "docx", "txt"],
+                                     key="resume_upload_file")
+    upload_sig = _file_signature(uploaded_file)
+    if upload_sig != st.session_state.get("resume_upload_sig"):
+        st.session_state.resume_upload_sig = upload_sig
+        st.session_state.resume_upload_name = Path(uploaded_file.name).stem if uploaded_file else ""
+    resume_name = st.text_input("Resume Name",
+                                placeholder="e.g., ML_Engineer_Resume", key="resume_upload_name")
+    is_primary = st.checkbox("Set as Primary Resume", key="resume_upload_primary")
+
+    if st.button("📤 Upload Resume", use_container_width=True, key="resume_upload_btn"):
+        if not uploaded_file:
+            st.warning("Choose a resume file first.")
+        elif not resume_name.strip():
+            st.warning("Give the resume a name.")
+        elif len(uploaded_file.getvalue()) > MAX_UPLOAD_BYTES:
+            st.error("Resume file is larger than 5 MB.")
+        else:
+            files = {"file": (uploaded_file.name, uploaded_file.getvalue(),
+                              uploaded_file.type or "application/octet-stream")}
+            data = {"name": resume_name.strip(), "isPrimary": str(bool(is_primary)).lower()}
             try:
-                # Prepare multipart form data
-                files = {'file': (uploaded_file.name, uploaded_file.getbuffer())}
-                data = {'name': resume_name, 'isPrimary': is_primary}
-                
-                url = f"{API_BASE_URL}/resumes/upload"
-                headers = get_headers()
-                
-                response = requests.post(url, files=files, data=data, headers=headers)
-                
-                if response.status_code == 200:
+                with st.spinner("Uploading… (up to a minute if the server was asleep)"):
+                    response = requests.post(f"{API_BASE_URL}/resumes/upload", files=files, data=data,
+                                             headers=get_headers(), timeout=API_TIMEOUT)
+            except requests.exceptions.Timeout:
+                st.error("Upload timed out while the server was waking up. Please try again.")
+            except requests.exceptions.RequestException as e:
+                st.error(f"Could not reach the server: {e}")
+            else:
+                if response.status_code in (200, 201):
                     st.success("✅ Resume uploaded successfully!")
                     st.rerun()
                 else:
-                    st.error(f"❌ Upload failed: {response.json()}")
-            except Exception as e:
-                st.error(f"❌ Error: {str(e)}")
-        else:
-            st.warning("Please fill in all fields")
-    
+                    try:
+                        detail = response.json().get("detail", response.text)
+                    except ValueError:
+                        detail = response.text or f"HTTP {response.status_code}"
+                    st.error(f"❌ Upload failed: {detail}")
+
     st.markdown("---")
-    
-    # List resumes
     st.subheader("Your Resumes")
     success, response = api_call("GET", "/resumes", None)
-    
-    if success and response.get('resumes'):
-        for resume in response['resumes']:
-            col1, col2, col3 = st.columns([3, 1, 1])
-            
-            with col1:
-                st.write(f"📄 **{resume.get('name')}**")
-                st.caption(f"Uploaded: {resume.get('uploadedDate', 'N/A')}")
-            
-            with col2:
-                if st.button("👁️ View", key=f"view_{resume.get('name')}"):
-                    st.info(f"URL: {resume.get('gcsUrl')}")
-            
-            with col3:
-                if st.button("🗑️ Delete", key=f"del_{resume.get('name')}"):
-                    st.warning("Delete functionality coming soon")
-            
-            st.divider()
-    else:
+    if not success:
+        st.error(f"Could not load resumes: {response}")
+        return
+    resumes = response.get("resumes", [])
+    if not resumes:
         st.info("No resumes uploaded yet")
+        return
+
+    for resume in resumes:
+        rid = resume.get("id") or resume.get("name")
+        col1, col2, col3 = st.columns([3, 1, 1])
+        with col1:
+            primary = " ⭐ Primary" if resume.get("isPrimary") else ""
+            st.write(f"📄 **{resume.get('name')}**{primary}")
+            size_kb = (resume.get("sizeBytes") or 0) / 1024
+            st.caption(f"{resume.get('filename') or ''} · {size_kb:.0f} KB · "
+                       f"Uploaded: {resume.get('uploadedDate') or 'N/A'}")
+        with col2:
+            if st.button("👁️ View", key=f"view_{rid}", use_container_width=True):
+                st.session_state.view_resume_id = rid
+        with col3:
+            if st.button("🗑️ Delete", key=f"del_{rid}", use_container_width=True):
+                ok, resp = api_call("DELETE", f"/resumes/{rid}")
+                if ok:
+                    if st.session_state.get("view_resume_id") == rid:
+                        st.session_state.view_resume_id = None
+                    st.success("Resume deleted.")
+                    st.rerun()
+                else:
+                    st.error(f"Delete failed: {resp}")
+        if st.session_state.get("view_resume_id") == rid:
+            with st.expander(f"Preview: {resume.get('name')}", expanded=True):
+                if resume.get("gcsUrl"):
+                    st.link_button("Open stored file (temporary link)", resume["gcsUrl"])
+                text = resume.get("text") or ""
+                if text:
+                    st.text_area("Extracted text", text, height=320, disabled=True,
+                                 key=f"resume_text_{rid}")
+                    st.download_button("Download extracted text", text,
+                                       file_name=f"{resume.get('name') or 'resume'}.txt",
+                                       mime="text/plain", key=f"resume_dl_{rid}")
+                else:
+                    st.info("No extracted-text preview is stored for this resume.")
+        st.divider()
+
+
 
 def track_job(job, status, score=None):
     ok, resp = api_call("POST", "/applications", {
@@ -395,9 +482,14 @@ def jobs_page():
     country = next((c["code"] for c in countries if c["name"] == country_name), None)
 
     with st.expander("📄 Optional: add your CV to score each job against it"):
-        cv_file = st.file_uploader("CV (PDF, DOCX or TXT)", type=["pdf", "docx", "txt"], key="jobs_cv")
-        if cv_file:
-            st.session_state.jobs_cv_text = extract_file_text(cv_file)
+        st.caption("Privacy: the CV is sent to the matching API only when you click Match my CV. "
+                   "It is not saved to your account by this page.")
+        cv_file = st.file_uploader("CV (PDF, DOCX or TXT, max 5 MB)", type=["pdf", "docx", "txt"], key="jobs_cv")
+        cv_sig = _file_signature(cv_file)
+        if cv_sig != st.session_state.get("jobs_cv_sig"):
+            st.session_state.jobs_cv_sig = cv_sig
+            st.session_state.jobs_cv_text = extract_file_text(cv_file) if cv_file else ""
+            st.session_state.job_scores = {}
         if st.session_state.get("jobs_cv_text"):
             st.caption(f"CV loaded ({len(st.session_state.jobs_cv_text)} characters).")
 
@@ -413,12 +505,18 @@ def jobs_page():
             st.error(f"Search failed: {resp}")
             return
         resp["searched_for"] = ", ".join(x for x in [location.strip(), country_name if country else ""] if x)
+        resp["search_signature"] = _hash_text(keyword.strip().lower(), location.strip().lower(), country, source)
         st.session_state.job_results = resp
         st.session_state.job_scores = {}
 
     result = st.session_state.get("job_results")
     if not result:
         return
+    current_signature = _hash_text(keyword.strip().lower(), location.strip().lower(), country, source)
+    stale_search = result.get("search_signature") not in (None, current_signature)
+    if stale_search:
+        st.warning("Search inputs changed. The jobs below are from the previous search — "
+                   "click Search again to refresh them. Match buttons are disabled until then.")
     jobs = result.get("jobs", [])
     failed = [n for n, v in result.get("sources", {}).items() if not v.get("ok")]
     st.success(f"{len(jobs)} jobs found")
@@ -436,8 +534,8 @@ def jobs_page():
     if not jobs:
         st.info('No matches. Try a broader title, or set Location to "Remote" or leave it empty.')
 
-    scores = st.session_state.setdefault("job_scores", {})
-    cv_text = st.session_state.get("jobs_cv_text", "")
+    scores = {} if stale_search else st.session_state.setdefault("job_scores", {})
+    cv_text = "" if stale_search else st.session_state.get("jobs_cv_text", "")
     onsite = [j for j in jobs if j.get("fit") == "local" or (j.get("fit") == "any" and not j.get("remote"))]
     remote = [j for j in jobs if j not in onsite]
     remote.sort(key=lambda j: 0 if j.get("fit") == "remote_country" else 1)  # open to the country first
@@ -464,7 +562,7 @@ def render_job(job, scores, cv_text):
     badge = {"local": "📍 ", "remote_country": "🌍 ", "remote_worldwide": "🌐 "}.get(job.get("fit"), "")
     header = f"{badge}{job['title']} · {job['company']} · {job['location']}"
     if jid in scores:
-        header = f"[{scores[jid]['match_score']:.0f}% match] " + header
+        header = f"[{_rounded_percent(scores[jid]['match_score'])}% match] " + header
     with st.expander(header):
         meta = [f"**Source:** {job['source']}"]
         if job.get("posted"):
@@ -494,8 +592,11 @@ def render_job(job, scores, cv_text):
 
         if jid in scores:
             m = scores[jid]
-            st.markdown(f"**Match {m['match_score']:.0f}%** · matched: "
+            st.markdown(f"**Match {_rounded_percent(m['match_score'])}%** "
+                        f"({m.get('score_band', 'indicative')}, confidence: {m.get('confidence', '—')}) · matched: "
                         f"{', '.join(m['matched_skills']) or '—'} · missing: {', '.join(m['missing_skills']) or '—'}")
+            if m.get("low_signal"):
+                st.warning("Low-confidence match: the CV or job text has too little recognisable signal.")
 
         st.text_area("Job description", job.get("description") or "No description provided.",
                      height=320, disabled=True, key=f"jd_{jid}")
@@ -537,7 +638,7 @@ def applications_page():
             if ok:
                 st.rerun()
             st.error(f"Update failed: {r}")
-        c3.write(f"⭐ {a['matchScore']:.0f}%" if a.get("matchScore") is not None else "—")
+        c3.write(f"⭐ {_rounded_percent(a['matchScore'])}%" if a.get("matchScore") is not None else "—")
         if c4.button("🗑️", key=f"del_app_{a['id']}", help="Remove"):
             ok, r = api_call("DELETE", f"/applications/{a['id']}")
             if ok:
@@ -547,29 +648,66 @@ def applications_page():
 
 # ============= CV <-> JOB MATCHER =============
 def extract_file_text(uploaded):
-    """Read text from an uploaded PDF, DOCX or TXT file."""
+    """Read text from an uploaded PDF, DOCX or TXT file (max 5 MB).
+
+    Uses getvalue()/BytesIO so repeated Streamlit reruns read the same bytes
+    instead of an already-consumed upload stream. DOCX tables are included.
+    """
+    if uploaded is None:
+        return ""
+    data = uploaded.getvalue()
+    if len(data) > MAX_UPLOAD_BYTES:
+        st.error(f"{uploaded.name} is larger than 5 MB.")
+        return ""
     name = uploaded.name.lower()
     try:
         if name.endswith(".pdf"):
             import pdfplumber
-            with pdfplumber.open(uploaded) as pdf:
+            with pdfplumber.open(io.BytesIO(data)) as pdf:
                 return "\n".join(page.extract_text() or "" for page in pdf.pages)
         if name.endswith(".docx"):
             import docx
-            return "\n".join(p.text for p in docx.Document(uploaded).paragraphs)
-        return uploaded.read().decode("utf-8", errors="ignore")
+            document = docx.Document(io.BytesIO(data))
+            lines = [para.text for para in document.paragraphs]
+            for table in document.tables:
+                for row in table.rows:
+                    cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                    if cells:
+                        lines.append(" | ".join(cells))
+            return "\n".join(line for line in lines if line.strip())
+        if name.endswith(".txt"):
+            return data.decode("utf-8-sig", errors="ignore")
+        st.error(f"Unsupported file type: {uploaded.name}. Upload PDF, DOCX or TXT.")
+        return ""
     except Exception as e:
         st.error(f"Could not read {uploaded.name}: {e}")
         return ""
 
 
+SAMPLE_CV = """Data Analyst with three years of experience in Python, SQL, Excel and Power BI.
+Built ETL data pipelines and dashboards for stakeholder communication across operations teams.
+Ran A/B testing and statistical analysis, improving reporting quality and saving 6 hours per week.
+Used pandas, Tableau and dbt to model data and present clear recommendations to managers."""
+
+SAMPLE_JD = """We are hiring a Data Analyst with strong Python and SQL experience.
+You will build ETL data pipelines, Power BI dashboards and Excel reports for stakeholders.
+Experience with A/B testing, statistics, data visualisation and stakeholder communication is required.
+Knowledge of Tableau, dbt and data quality checks would be an advantage."""
+
+
+def _matcher_privacy_notice():
+    st.info("Privacy/demo notice: CVs and job descriptions are sent to the matching API to calculate "
+            "the score. This matcher does not save them to an account. Demo accounts and saved "
+            "resumes/applications are kept in memory and reset when the free server restarts. "
+            "Do not upload documents you are not comfortable sending to the demo API.")
+
+
 def match_page():
     """Score a CV against a job description with the /api/match endpoint."""
     st.title("🧠 CV ↔ Job Matcher")
-    st.caption(
-        "Skill extraction + 384-dim MiniLM sentence embeddings + FAISS retrieval. "
-        "For each job requirement, the matcher finds the CV line that supports it best."
-    )
+    st.caption("Recognised-skill coverage + semantic evidence matching. Scores are indicative, "
+               "not a hiring decision; confidence and evidence strength are shown with every result.")
+    _matcher_privacy_notice()
 
     mode = st.radio("Mode", ["One CV, detailed report", "Rank several CVs for one job"],
                     horizontal=True, key="match_mode")
@@ -577,16 +715,45 @@ def match_page():
         rank_section()
         return
 
+    sample_col, clear_col = st.columns(2)
+    if sample_col.button("Try sample CV + job", use_container_width=True, key="match_sample_btn"):
+        st.session_state.match_cv_text = SAMPLE_CV
+        st.session_state.shared_jd_text = SAMPLE_JD
+        st.session_state.match_cv_from_file = False
+        st.session_state.pop("match_result", None)
+        st.session_state.pop("match_result_hash", None)
+    if clear_col.button("Clear CV, job and result", use_container_width=True, key="match_clear_btn"):
+        st.session_state.match_cv_text = ""
+        st.session_state.shared_jd_text = ""
+        st.session_state.match_cv_from_file = False
+        st.session_state.match_cv_sig = None
+        st.session_state.match_uploader_version = st.session_state.get("match_uploader_version", 0) + 1
+        st.session_state.pop("match_result", None)
+        st.session_state.pop("match_result_hash", None)
+
     col1, col2 = st.columns(2)
     with col1:
         st.subheader("Your CV")
-        cv_file = st.file_uploader("Upload CV (PDF, DOCX or TXT)", type=["pdf", "docx", "txt"], key="match_cv_file")
-        cv_default = extract_file_text(cv_file) if cv_file else ""
-        cv_text = st.text_area("…or paste it", value=cv_default, height=300, key=f"match_cv_text_{cv_file.name if cv_file else 'none'}")
+        uploader_key = f"match_cv_file_{st.session_state.get('match_uploader_version', 0)}"
+        cv_file = st.file_uploader("Upload CV (PDF, DOCX or TXT, max 5 MB)",
+                                   type=["pdf", "docx", "txt"], key=uploader_key)
+        cv_sig = _file_signature(cv_file)
+        if cv_sig != st.session_state.get("match_cv_sig"):
+            st.session_state.match_cv_sig = cv_sig
+            if cv_file:
+                st.session_state.match_cv_text = extract_file_text(cv_file)
+                st.session_state.match_cv_from_file = True
+            elif st.session_state.get("match_cv_from_file"):
+                st.session_state.match_cv_text = ""
+                st.session_state.match_cv_from_file = False
+        cv_text = st.text_area("…or paste it", height=300, key="match_cv_text")
+        st.caption(f"{len(cv_text.strip())} characters")
     with col2:
         st.subheader("Job description")
-        jd_text = st.text_area("Paste the job description", height=380, key="match_jd_text")
+        jd_text = st.text_area("Paste the job description", height=380, key="shared_jd_text")
+        st.caption(f"{len(jd_text.strip())} characters")
 
+    current_hash = _hash_text(cv_text, jd_text)
     if st.button("🔍 Match", type="primary", use_container_width=True, key="match_btn"):
         if len(cv_text.strip()) < 50 or len(jd_text.strip()) < 50:
             st.warning("Please provide at least 50 characters for both the CV and the job description.")
@@ -598,45 +765,67 @@ def match_page():
                     json={"resume_text": cv_text, "job_description": jd_text},
                     headers=visitor_headers(), timeout=120,
                 )
-            except Exception as e:
+            except requests.exceptions.Timeout:
+                st.error("Matching timed out while the server was waking up. Please try again.")
+                return
+            except requests.exceptions.RequestException as e:
                 st.error(f"Could not reach the matching service: {e}")
                 return
         if resp.status_code != 200:
-            st.error(f"Matching failed ({resp.status_code}): {resp.text[:300]}")
+            try:
+                detail = resp.json().get("detail", resp.text)
+            except ValueError:
+                detail = resp.text[:300]
+            st.error(f"Matching failed ({resp.status_code}): {detail}")
             return
         st.session_state.match_result = resp.json()
+        st.session_state.match_result_hash = current_hash
 
     result = st.session_state.get("match_result")
     if not result:
         return
+    if st.session_state.get("match_result_hash") != current_hash:
+        st.warning("Inputs changed since this result was calculated. The old score and report are "
+                   "hidden — click Match again for the current CV and job description.")
+        return
 
     st.markdown("---")
+    overall = _rounded_percent(result["match_score"])
+    st.subheader(f"{result.get('score_band', 'Indicative match')} · confidence: {result.get('confidence', '—')}")
+    if result.get("low_signal"):
+        st.warning("Low-confidence result: one or both texts contain too little recognisable CV/job "
+                   "language, so the score is capped and should not be treated as a real fit score.")
     m1, m2, m3 = st.columns(3)
-    m1.metric("Overall match", f"{result['match_score']:.0f}%")
-    m2.metric("Skill coverage", "n/a" if result.get("skill_score") is None else f"{result['skill_score']:.0f}%")
-    m3.metric("Semantic coverage", f"{result['semantic_score']:.0f}%")
-    st.progress(min(1.0, max(0.0, result["match_score"] / 100)))
+    m1.metric("Overall match", f"{overall}%")
+    m2.metric("Recognised-skill coverage",
+              "n/a" if result.get("skill_score") is None else f"{_rounded_percent(result['skill_score'])}%")
+    m3.metric("Semantic coverage", f"{_rounded_percent(result['semantic_score'])}%")
+    st.progress(overall / 100)
+    st.caption(result.get("skill_coverage_note") or
+               "Skill coverage is over recognised skills only, not every requirement in the advert.")
+    st.caption("Score guide: 75–100 strong, 55–74 moderate, 35–54 weak, below 35 poor. "
+               "Always check the evidence below; the percentage is indicative.")
 
     s1, s2, s3 = st.columns(3)
     with s1:
         st.markdown("**✅ Matched skills**")
         st.write(", ".join(result["matched_skills"]) or "—")
     with s2:
-        st.markdown("**❌ Missing skills**")
+        st.markdown("**❌ Missing recognised skills**")
         st.write(", ".join(result["missing_skills"]) or "—")
     with s3:
         st.markdown("**➕ Extra skills in your CV**")
         st.write(", ".join(result["extra_skills"]) or "—")
 
     st.subheader("Evidence: requirement → best supporting CV line")
+    st.caption("Shown in job-description order. Strength is strong, partial, weak or missing.")
     for ev in result.get("evidence", []):
-        with st.container():
-            st.markdown(f"**Requirement:** {ev['requirement']}")
-            if ev.get("cv_evidence"):
-                st.markdown(f"> {ev['cv_evidence']}")
-            else:
-                st.markdown("> _No supporting line found in your CV_")
-            st.caption(f"similarity {ev['similarity']:.2f}")
+        st.markdown(f"**Requirement:** {ev['requirement']}")
+        if ev.get("cv_evidence"):
+            st.markdown(f"> {ev['cv_evidence']}")
+        else:
+            st.markdown("> _No supporting line found in your CV_")
+        st.caption(f"Evidence strength: {ev.get('strength', '—')} · similarity {ev['similarity']:.2f}")
 
     st.subheader("Suggestions")
     for tip in result.get("suggestions", []):
@@ -645,42 +834,64 @@ def match_page():
     st.download_button("⬇️ Download report (Markdown)", data=match_report(result),
                        file_name="hiresense_match_report.md", mime="text/markdown",
                        key="match_report_dl")
-
     method = result.get("method")
     if method == "embeddings":
         st.caption(f"Method: embeddings ({result.get('model')}) + FAISS · weights {result.get('weights')}")
     elif method:
         st.caption("Method: lexical fallback (embedding model not loaded yet). Try again in a minute.")
 
+
 def match_report(result):
     """A Markdown summary of one match result, for download."""
     lines = [
         "# HireSense match report", "",
-        f"- Overall match: {result['match_score']:.0f}%",
-        "- Skill coverage: " + ("n/a" if result.get("skill_score") is None else f"{result['skill_score']:.0f}%"),
-        f"- Semantic coverage: {result['semantic_score']:.0f}%", "",
+        f"- Overall match: {_rounded_percent(result['match_score'])}%",
+        f"- Score band: {result.get('score_band', 'Indicative match')}",
+        f"- Confidence: {result.get('confidence', '—')}",
+        "- Recognised-skill coverage: " + (
+            "n/a" if result.get("skill_score") is None
+            else f"{_rounded_percent(result['skill_score'])}%"),
+        f"- Semantic coverage: {_rounded_percent(result['semantic_score'])}%",
+        f"- Note: {result.get('skill_coverage_note', 'Coverage is over recognised skills only.')}",
+        "",
         "## Skills",
         f"- Matched: {', '.join(result['matched_skills']) or '—'}",
         f"- Missing: {', '.join(result['missing_skills']) or '—'}",
         f"- Extra in CV: {', '.join(result['extra_skills']) or '—'}", "",
-        "## Evidence (requirement → best CV line)",
+        "## Evidence (requirement → best CV line, job-description order)",
     ]
     for ev in result.get("evidence", []):
         lines.append(f"- **{ev['requirement']}**")
-        lines.append(f"  - {ev.get('cv_evidence') or 'No supporting line found'} (similarity {ev['similarity']:.2f})")
+        lines.append(
+            f"  - {ev.get('cv_evidence') or 'No supporting line found'} "
+            f"(strength: {ev.get('strength', '—')}, similarity {ev['similarity']:.2f})")
     lines += ["", "## Suggestions"] + [f"- {t}" for t in result.get("suggestions", [])]
     lines += ["", f"_Method: {result.get('method')} · model {result.get('model')}_"]
     return "\n".join(lines)
 
 
 def rank_section():
-    """Rank up to 10 CVs against one job with /api/match/rank/files."""
-    files = st.file_uploader("Upload 2–10 CVs (PDF, DOCX or TXT)", type=["pdf", "docx", "txt"],
-                             accept_multiple_files=True, key="rank_files")
-    jd_text = st.text_area("Job description", height=250, key="rank_jd_text")
+    """Rank 1–10 CVs against one job with /api/match/rank/files."""
+    if st.button("Clear ranking inputs and result", use_container_width=True, key="rank_clear_btn"):
+        st.session_state.shared_jd_text = ""
+        st.session_state.rank_uploader_version = st.session_state.get("rank_uploader_version", 0) + 1
+        st.session_state.pop("rank_result", None)
+        st.session_state.pop("rank_result_hash", None)
+    uploader_key = f"rank_files_{st.session_state.get('rank_uploader_version', 0)}"
+    files = st.file_uploader("Upload 1–10 CVs (PDF, DOCX or TXT, max 5 MB each)",
+                             type=["pdf", "docx", "txt"], accept_multiple_files=True, key=uploader_key)
+    jd_text = st.text_area("Job description", height=250, key="shared_jd_text")
+    st.caption(f"{len(jd_text.strip())} characters · the job description is shared with single-match mode.")
+    file_sigs = [_file_signature(f) for f in files] if files else []
+    current_hash = _hash_text(jd_text, json.dumps(file_sigs))
+
     if st.button("🏆 Rank CVs", type="primary", use_container_width=True, key="rank_btn"):
         if not files or len(files) > 10:
             st.warning("Upload between 1 and 10 CVs.")
+            return
+        oversized = [f.name for f in files if len(f.getvalue()) > MAX_UPLOAD_BYTES]
+        if oversized:
+            st.error("These files are larger than 5 MB: " + ", ".join(oversized))
             return
         if len(jd_text.strip()) < 50:
             st.warning("The job description needs at least 50 characters.")
@@ -690,43 +901,54 @@ def rank_section():
             try:
                 resp = requests.post(f"{API_BASE_URL}/match/rank/files", data={"job_description": jd_text},
                                      files=payload, headers=visitor_headers(), timeout=300)
-            except Exception as e:
+            except requests.exceptions.Timeout:
+                st.error("Ranking timed out while the server was waking up. Please try again.")
+                return
+            except requests.exceptions.RequestException as e:
                 st.error(f"Could not reach the matching service: {e}")
                 return
         if resp.status_code != 200:
-            st.error(f"Ranking failed ({resp.status_code}): {resp.text[:300]}")
+            try:
+                detail = resp.json().get("detail", resp.text)
+            except ValueError:
+                detail = resp.text[:300]
+            st.error(f"Ranking failed ({resp.status_code}): {detail}")
             return
         st.session_state.rank_result = resp.json()
+        st.session_state.rank_result_hash = current_hash
 
     result = st.session_state.get("rank_result")
     if not result:
         return
-    import pandas as pd
+    if st.session_state.get("rank_result_hash") != current_hash:
+        st.warning("Ranking inputs changed since this result was calculated. The old ranking and CSV "
+                   "are hidden — click Rank CVs again for the current files and job description.")
+        return
+
     def _short_skills(skills, limit=4):
-        # Keep the cell short so the table never overflows and flickers its scrollbar;
-        # the full list is in the expander below and in the CSV.
         if not skills:
             return "—"
         extra = len(skills) - limit
         return ", ".join(skills[:limit]) + (f" +{extra} more" if extra > 0 else "")
 
     rows = [{
-        "Rank": r["rank"], "CV": r["name"], "Match %": round(r["match_score"]),
-        "Skills %": None if r["skill_score"] is None else round(r["skill_score"]),
-        "Semantic %": round(r["semantic_score"]),
+        "Rank": r["rank"], "CV": r["name"], "Match %": _rounded_percent(r["match_score"]),
+        "Confidence": r.get("confidence") or "—",
+        "Skills %": None if r["skill_score"] is None else _rounded_percent(r["skill_score"]),
+        "Semantic %": _rounded_percent(r["semantic_score"]),
         "Missing skills": r["missing_skills"],
     } for r in result["ranking"]]
     table = pd.DataFrame([{**row, "Missing skills": _short_skills(row["Missing skills"])} for row in rows])
     csv_table = pd.DataFrame([{**row, "Missing skills": ", ".join(row["Missing skills"])} for row in rows])
     st.dataframe(
         table, hide_index=True, use_container_width=True,
-        # Fixed height (header + one row each) so no vertical scrollbar appears and resizes the table.
         height=35 * (len(table) + 1) + 3,
         column_config={
             "Rank": st.column_config.NumberColumn("Rank", width="small", format="%d"),
             "CV": st.column_config.TextColumn("CV", width="medium"),
             "Match %": st.column_config.ProgressColumn("Match %", min_value=0, max_value=100,
                                                        format="%d%%", width="small"),
+            "Confidence": st.column_config.TextColumn("Confidence", width="small"),
             "Skills %": st.column_config.NumberColumn("Skills %", width="small", format="%d%%"),
             "Semantic %": st.column_config.NumberColumn("Semantic %", width="small", format="%d%%"),
             "Missing skills": st.column_config.TextColumn("Missing skills", width="medium"),
@@ -735,13 +957,17 @@ def rank_section():
     st.download_button("⬇️ Download ranking (CSV)", data=csv_table.to_csv(index=False),
                        file_name="hiresense_ranking.csv", mime="text/csv", key="rank_dl")
     for r in result["ranking"]:
-        with st.expander(f"#{r['rank']} {r['name']} — {r['match_score']:.0f}%"):
+        with st.expander(f"#{r['rank']} {r['name']} — {_rounded_percent(r['match_score'])}% "
+                         f"({r.get('score_band', 'indicative')}, confidence: {r.get('confidence', '—')})"):
+            if r.get("low_signal"):
+                st.warning("Low-confidence result for this CV/job pair.")
             st.write("**Matched:** " + (", ".join(r["matched_skills"]) or "—"))
             st.write("**Missing:** " + (", ".join(r["missing_skills"]) or "—"))
             for ev in r.get("top_evidence", []):
-                st.markdown(f"- {ev['requirement']}  \n  > {ev.get('cv_evidence') or '_no supporting line_'}")
-    for s in result.get("skipped", []):
-        st.caption(f"Skipped {s['name']}: {s['reason']}")
+                st.markdown(f"- {ev['requirement']}  \n  > {ev.get('cv_evidence') or '_no supporting line_'}"
+                            f"  \n  Strength: {ev.get('strength', '—')}")
+    for skipped in result.get("skipped", []):
+        st.caption(f"Skipped {skipped['name']}: {skipped['reason']}")
 
 
 # ============= ADMIN (owner only) =============
@@ -778,7 +1004,7 @@ def usage_section(pd):
         st.caption(f"History saved to Firestore every {store['save_every_seconds']}s · last saved {saved} · days in UTC")
     else:
         st.warning("Usage history is in memory and is lost when the server restarts. "
-                   "Set USAGE_FIRESTORE_CREDENTIALS in Render to keep it (see README).")
+                   "Persistent usage storage is not configured.")
     if store.get("last_error"):
         st.error(f"Last save error: {store['last_error']}")
 
@@ -814,17 +1040,20 @@ def admin_page():
     """Owner dashboard: usage, users, logs and maintenance controls."""
     st.title("🛠️ Admin")
     if not st.session_state.get("admin_token"):
-        st.caption("Owner only. The token is the ADMIN_TOKEN value set in Render; it is never stored in the repo.")
+        st.caption("Owner only. Enter the admin token configured for this deployment.")
         with st.form("admin_login"):
             token = st.text_input("Admin token", type="password")
-            if st.form_submit_button("Unlock") and token:
-                st.session_state.admin_token = token
-                ok, resp = admin_call("GET", "/stats")
-                if not ok:
-                    st.session_state.admin_token = ""
-                    st.error(resp)
+            if st.form_submit_button("Unlock"):
+                if not token.strip():
+                    st.warning("Enter the admin token.")
                 else:
-                    st.rerun()
+                    st.session_state.admin_token = token.strip()
+                    ok, resp = admin_call("GET", "/stats")
+                    if not ok:
+                        st.session_state.admin_token = ""
+                        st.error(resp)
+                    else:
+                        st.rerun()
         return
 
     c1, c2 = st.columns([4, 1])
@@ -949,6 +1178,9 @@ def main():
             st.markdown("---")
             
             if selected == "Logout":
+                for key in ["token", "user_id", "user_name", "admin_token", "job_results",
+                            "job_scores", "jobs_cv_text", "jobs_cv_sig", "view_resume_id"]:
+                    st.session_state.pop(key, None)
                 st.session_state.token = None
                 st.session_state.user_id = None
                 st.session_state.user_name = None

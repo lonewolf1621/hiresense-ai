@@ -37,19 +37,41 @@ SEMANTIC_WEIGHT = 0.4
 
 _BASE_SKILLS = [
     "python", "java", "javascript", "typescript", "c++", "c#", "golang", "rust",
-    "kotlin", "swift", "scala", "r",
+    "kotlin", "swift", "scala", "r", "php", "ruby", ".net", "asp.net",
+    "spring boot", "laravel", "next.js", "tailwind css", "selenium", "pytest",
+    "unit testing", "test automation",
     "sql", "postgresql", "mysql", "mongodb", "redis", "elasticsearch",
-    "bigquery", "snowflake",
+    "bigquery", "snowflake", "oracle", "sql server", "sqlite", "cassandra",
+    "dynamodb", "firebase", "firestore",
     "react", "angular", "vue", "node.js", "django", "flask", "fastapi",
     "streamlit", "html", "css", "graphql", "rest api", "microservices",
     "aws", "azure", "gcp", "docker", "kubernetes", "terraform", "ansible",
     "linux", "git", "ci/cd", "jenkins", "github actions", "gitlab",
-    "kafka", "rabbitmq", "spark", "airflow", "nginx",
+    "kafka", "rabbitmq", "spark", "pyspark", "airflow", "nginx", "databricks",
+    "dbt", "etl", "data pipelines", "data modelling", "data warehouse",
+    "data quality", "data governance", "data analysis", "data visualisation",
+    "exploratory data analysis", "feature engineering", "model evaluation",
+    "excel", "power bi", "tableau", "looker", "looker studio", "google analytics",
+    "a/b testing", "statistics", "statistical analysis", "hypothesis testing",
+    "regression analysis", "forecasting", "dashboard development",
     "machine learning", "deep learning", "nlp", "computer vision", "llm",
     "rag", "transformers", "tensorflow", "pytorch", "scikit-learn", "xgboost",
+    "lightgbm", "catboost", "keras", "opencv", "statsmodels", "matplotlib",
+    "seaborn", "plotly", "generative ai", "prompt engineering", "openai api",
+    "azure openai", "pinecone", "chromadb", "qdrant", "weaviate",
     "pandas", "numpy", "faiss", "vector database", "mlflow", "mlops",
     "hugging face", "langchain", "embeddings",
-    "agile", "scrum", "jira",
+    "aws s3", "aws lambda", "aws ec2", "azure data factory", "azure synapse",
+    "azure devops", "vertex ai", "cloud run", "cloud functions", "pub/sub",
+    "agile", "scrum", "jira", "confluence", "servicenow", "salesforce", "sap",
+    "workday", "sharepoint", "microsoft 365", "power automate", "crm",
+    "stakeholder communication", "stakeholder management", "requirements gathering",
+    "business analysis", "project management", "risk management",
+    "financial modelling", "accounting", "marketing analytics", "seo",
+    "customer service", "patient care", "clinical assessment",
+    "medication administration", "registered nurse", "nmc registration",
+    "infection control", "safeguarding", "care planning", "phlebotomy",
+    "radiography", "medical coding", "clinical documentation",
 ]
 
 # variant -> canonical name
@@ -77,6 +99,26 @@ _ALIASES = {
     "vector databases": "vector database", "vector dbs": "vector database",
     "vector stores": "vector database",
     "sentence transformers": "embeddings", "sentence-transformers": "embeddings",
+    "ms excel": "excel", "microsoft excel": "excel", "powerbi": "power bi",
+    "ab testing": "a/b testing", "a-b testing": "a/b testing",
+    "split testing": "a/b testing",
+    "data visualization": "data visualisation",
+    "data visualisations": "data visualisation",
+    "data visualizations": "data visualisation",
+    "stakeholder engagement": "stakeholder communication",
+    "statistical modelling": "statistics", "statistical modeling": "statistics",
+    "extract transform load": "etl", "etl pipeline": "etl", "etl pipelines": "etl",
+    "data pipeline": "data pipelines", "data modeling": "data modelling",
+    "apache spark": "spark", "apache airflow": "airflow",
+    "google bigquery": "bigquery", "microsoft azure": "azure",
+    "amazon s3": "aws s3", "s3": "aws s3", "amazon lambda": "aws lambda",
+    "amazon ec2": "aws ec2", "google cloud run": "cloud run",
+    "google pub/sub": "pub/sub", "pubsub": "pub/sub",
+    "eda": "exploratory data analysis",
+    "genai": "generative ai", "gen ai": "generative ai",
+    "ms office": "microsoft 365", "office 365": "microsoft 365",
+    "financial modeling": "financial modelling",
+    "search engine optimisation": "seo", "search engine optimization": "seo",
 }
 
 # Terms that are also common English words: only match them case-sensitively.
@@ -104,6 +146,19 @@ def _pattern(term: str) -> str:
     return r"(?<![\w+#.])" + re.escape(term) + r"(?![\w+#])"
 
 
+def _has_positive_match(pattern: str, text: str) -> bool:
+    """True for a mention that is not negated ("no Keras", "Keras-free")."""
+    for match in re.finditer(pattern, text):
+        before = text[max(0, match.start() - 24):match.start()].lower()
+        after = text[match.end():match.end() + 8].lower()
+        if re.search(r"\b(no|not|without|never|non)[\s-]+$", before):
+            continue
+        if after.startswith("-free") or after.startswith(" free"):
+            continue
+        return True
+    return False
+
+
 def extract_skills(text: str) -> List[str]:
     """Return the canonical skills mentioned in text (no guessing fallback)."""
     if not text:
@@ -115,13 +170,13 @@ def extract_skills(text: str) -> List[str]:
     for skill in SKILLS:
         if skill in _CASE_SENSITIVE:
             continue
-        if re.search(_pattern(skill), core_text):
+        if _has_positive_match(_pattern(skill), core_text):
             found.add(skill)
     for variant, canonical in _ALIASES.items():
         if variant in _CASE_SENSITIVE:
-            if re.search(_pattern(_CASE_SENSITIVE[variant]), text):
+            if _has_positive_match(_pattern(_CASE_SENSITIVE[variant]), text):
                 found.add(canonical)
-        elif re.search(_pattern(variant), lower):
+        elif _has_positive_match(_pattern(variant), lower):
             found.add(canonical)
     # "R" as a language: only when written as a capital R word.
     if re.search(r"(?<![\w+#.])R(?![\w+#'])", text):
@@ -314,6 +369,67 @@ def _lexical_to_percent(sim: float) -> float:
     return float(min(1.0, max(0.0, sim / 0.5)))
 
 
+_COMMON_WORDS = set(
+    "the and for with you your our are will have has this that from into who what "
+    "able work working experience strong knowledge skills using use used years year team "
+    "role job plus etc including such well good about their they them can must should "
+    "would also within across i am is are was were be been being to of in on at by as "
+    "an a or if it its we he she his her my me him us all any each other more most "
+    "new over under between through during before after when where which while do does "
+    "did done make made build built develop developed design designed manage managed "
+    "support supported deliver delivered lead led responsible requirements required "
+    "looking candidate candidates company business data systems system software engineer "
+    "engineering developer development analysis analyst project projects service services "
+    "customer customers client clients product products quality process processes report "
+    "reports reporting dashboard dashboards model models machine learning python sql "
+    "degree university college school education summary profile objective achievements "
+    "responsibilities duties qualifications preferred essential desirable opportunity "
+    "apply application salary benefits location remote hybrid office based join joining "
+    "help helps ensure ensuring provide providing create creating maintain maintaining "
+    "improve improving implement implementing collaborate collaborating communicate "
+    "communication stakeholders stakeholder management senior junior level levels day days "
+    "week weeks month months time full part contract permanent".split()
+)
+
+
+def signal_quality(text: str) -> float:
+    """0..1 heuristic for recognisable prose vs gibberish/keyboard noise.
+
+    This is a guardrail, not a language model: real CVs/job adverts contain
+    common words, vowels and varied word lengths; random strings do not.
+    """
+    words = re.findall(r"[a-z][a-z'-]*", (text or "").lower())
+    if len(words) < 8:
+        return 0.0
+    vowel_ratio = sum(bool(re.search(r"[aeiou]", w)) for w in words) / len(words)
+    common_ratio = sum(w.strip("'-") in _COMMON_WORDS for w in words) / len(words)
+    unique_ratio = len(set(words)) / len(words)
+    plausible_len = sum(2 <= len(w) <= 16 for w in words) / len(words)
+    repeated = sum(bool(re.search(r"(.)\1\1", w)) for w in words) / len(words)
+    skill_bonus = min(0.15, 0.03 * len(extract_skills(text)))
+    quality = (
+        0.20 * vowel_ratio
+        + 0.45 * min(1.0, common_ratio / 0.30)
+        + 0.15 * min(1.0, unique_ratio / 0.65)
+        + 0.15 * plausible_len
+        - 0.35 * repeated
+        + skill_bonus
+    )
+    return round(float(min(1.0, max(0.0, quality))), 3)
+
+
+def _score_band(score: float, confidence: str) -> str:
+    if confidence == "low":
+        return "Low confidence"
+    if score >= 75:
+        return "Strong indicative match"
+    if score >= 55:
+        return "Moderate indicative match"
+    if score >= 35:
+        return "Weak indicative match"
+    return "Poor indicative match"
+
+
 def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
     resume_text = (resume_text or "").strip()
     jd_text = (jd_text or "").strip()
@@ -353,13 +469,19 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
             per_line = [_lexical_to_percent(float(s)) for s in sims]
 
         semantic_score = float(np.mean(per_line))
-        order = np.argsort(-np.array(per_line))
-        for i in order[:top_k]:
+        # Pick the strongest evidence, then present it in job-description order
+        # so the report reads like the advert rather than jumping around.
+        selected = sorted(np.argsort(-np.array(per_line))[:top_k].tolist())
+        for i in selected:
             supported = per_line[i] > 0
+            strength = ("strong" if per_line[i] >= 0.6 else
+                        "partial" if per_line[i] >= 0.25 else
+                        "weak" if supported else "missing")
             evidence.append({
                 "requirement": jd_lines[i],
                 "cv_evidence": cv_chunks[int(idx[i])] if supported else None,
                 "similarity": round(float(sims[i]), 3),
+                "strength": strength,
             })
 
     if skill_score is None:
@@ -367,26 +489,48 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
     else:
         overall = SKILL_WEIGHT * skill_score + SEMANTIC_WEIGHT * semantic_score
 
+    cv_quality = signal_quality(resume_text)
+    jd_quality = signal_quality(jd_text)
+    min_quality = min(cv_quality, jd_quality)
+    low_signal = min_quality < 0.50
+    if low_signal:
+        overall = min(overall, 0.15)
+        confidence = "low"
+        for item in evidence:
+            item["strength"] = "low confidence"
+    elif min_quality < 0.68 or not jd_skills:
+        confidence = "medium"
+    else:
+        confidence = "high"
+
     weak = [jd_lines[i] for i in np.argsort(np.array(per_line))[:3]] if cv_chunks and jd_lines else []
 
     suggestions: List[str] = []
+    if low_signal:
+        suggestions.append(
+            "Low-confidence result: one or both texts contain too little recognisable "
+            "CV/job language. Paste the full CV and job description and run it again."
+        )
     if missing:
         suggestions.append(
-            "If you have used these, name them explicitly in your CV: " + ", ".join(missing[:8])
+            "Only if this is true and you can evidence it, name these explicitly in your CV: "
+            + ", ".join(missing[:8])
+            + ". Do not claim qualifications, registrations or experience you do not have."
         )
-    if weak and semantic_score < 0.75:
+    if weak and semantic_score < 0.75 and not low_signal:
         suggestions.append(
-            "Requirements your CV supports least, add a bullet with evidence for: "
+            "Requirements your CV supports least. If true, add a bullet with evidence for: "
             + " | ".join(w[:90] for w in weak[:2])
         )
-    if not re.search(r"\d+\s?%|\d{2,}", resume_text):
-        suggestions.append("Add measurable results (percentages, volumes, time saved).")
+    if not re.search(r"\d+\s?%|\d{2,}", resume_text) and not low_signal:
+        suggestions.append("Add measurable results (percentages, volumes, time saved) where they are accurate.")
     if not suggestions:
-        suggestions.append("Strong match. Mirror the job's wording for your top 3 skills in your summary.")
+        suggestions.append("Strong indicative match. Mirror the job's wording for your top 3 evidenced skills in your summary.")
 
     pct = lambda v: round(v * 100, 1)  # noqa: E731
+    match_score = pct(overall)
     return {
-        "match_score": pct(overall),
+        "match_score": match_score,
         "skill_score": None if skill_score is None else pct(skill_score),
         "semantic_score": pct(semantic_score),
         "matched_skills": matched,
@@ -397,4 +541,16 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
         "method": method,
         "model": MODEL_NAME if method == "embeddings" else None,
         "weights": {"skills": SKILL_WEIGHT, "semantic": SEMANTIC_WEIGHT},
+        "confidence": confidence,
+        "confidence_score": pct(min_quality),
+        "score_band": _score_band(match_score, confidence),
+        "low_signal": low_signal,
+        "signal_quality": {"resume": cv_quality, "job_description": jd_quality},
+        "recognised_job_skills": len(jd_skills),
+        "skill_coverage_note": (
+            "No skills from the recognised vocabulary were found in the job description, "
+            "so recognised-skill coverage is not available."
+            if not jd_skills else
+            "Coverage is over skills recognised by HireSense's vocabulary, not every requirement in the advert."
+        ),
     }
