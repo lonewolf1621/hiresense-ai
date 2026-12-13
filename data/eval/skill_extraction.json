@@ -80,7 +80,8 @@
   "text": "Statistical modelling in R and SQL reporting.",
   "skills": [
    "r",
-   "sql"
+   "sql",
+   "statistics"
   ]
  },
  {
@@ -94,7 +95,8 @@
  {
   "text": "Large language models (LLMs) and prompt engineering experience.",
   "skills": [
-   "llm"
+   "llm",
+   "prompt engineering"
   ]
  },
  {
@@ -142,8 +144,9 @@
  {
   "text": "Built ETL jobs in Spark on Azure.",
   "skills": [
-   "spark",
-   "azure"
+   "azure",
+   "etl",
+   "spark"
   ]
  },
  {
@@ -236,13 +239,16 @@
  {
   "text": "Snowflake data warehouse and SQL modelling.",
   "skills": [
+   "data warehouse",
    "snowflake",
    "sql"
   ]
  },
  {
   "text": "Responsible for team leadership and stakeholder management.",
-  "skills": []
+  "skills": [
+   "stakeholder management"
+  ]
  },
  {
   "text": "Built a CI CD pipeline with Docker and Kubernetes.",

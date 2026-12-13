@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException, Depends, UploadFile, File, Form, Header, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from typing import Optional, List, Dict
 import uvicorn
@@ -37,7 +37,10 @@ print(f"Firebase Available: {FIREBASE_AVAILABLE}")
 # Without Firebase, accounts live in memory (cleared on restart) but passwords
 # are still hashed and checked, so the demo behaves like the real thing.
 _DEMO_USERS: Dict[str, Dict] = {}
+_DEMO_RESUMES: Dict[str, Dict[str, Dict]] = {}
 _DEMO_LOCK = threading.Lock()
+MAX_RESUME_BYTES = 5 * 1024 * 1024
+RESUME_EXTENSIONS = (".pdf", ".docx", ".txt")
 
 ALLOWED_ORIGINS = [o.strip() for o in os.getenv(
     "ALLOWED_ORIGINS",
@@ -151,35 +154,112 @@ def _demo_user_by_id(uid: str):
 
 
 # ============= MODELS =============
+def _clean_text(value, max_length: int):
+    if value is None:
+        return ""
+    value = str(value).strip()
+    if len(value) > max_length:
+        raise ValueError(f"must be at most {max_length} characters")
+    return value
+
+
+def _clean_list(values):
+    cleaned = []
+    for value in values or []:
+        item = _clean_text(value, 80)
+        if item and item not in cleaned:
+            cleaned.append(item)
+    if len(cleaned) > 50:
+        raise ValueError("must contain at most 50 items")
+    return cleaned
+
+
 class UserRegister(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=128)
     name: str = Field(..., min_length=1, max_length=100)
     phone: Optional[str] = Field("", max_length=30)
 
+    @field_validator("email", "name", "phone", mode="before")
+    @classmethod
+    def _trim(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value):
+        if not value:
+            raise ValueError("name is required")
+        return value
+
+
 class UserLogin(BaseModel):
-    email: str
-    password: str
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _trim_email(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
 
 class UserProfile(BaseModel):
-    name: str
-    phone: str
-    experience: int
-    skills: List[str]
-    targetRoles: List[str]
-    targetCities: List[str]
-    targetCompanies: List[str]
+    name: str = Field(..., min_length=1, max_length=100)
+    phone: str = Field("", max_length=30)
+    experience: int = Field(0, ge=0, le=50)
+    skills: List[str] = Field(default_factory=list, max_length=50)
+    targetRoles: List[str] = Field(default_factory=list, max_length=50)
+    targetCities: List[str] = Field(default_factory=list, max_length=50)
+    targetCompanies: List[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("name", "phone", mode="before")
+    @classmethod
+    def _trim(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value):
+        if not value:
+            raise ValueError("name is required")
+        return value
+
+    @field_validator("skills", "targetRoles", "targetCities", "targetCompanies")
+    @classmethod
+    def _lists(cls, values):
+        return _clean_list(values)
+
 
 class JobApplication(BaseModel):
-    jobId: str
-    jobTitle: str
-    company: str
-    matchScore: Optional[float] = None
-    url: Optional[str] = ""
-    location: Optional[str] = ""
-    source: Optional[str] = ""
+    jobId: str = Field(..., min_length=1, max_length=200)
+    jobTitle: str = Field(..., min_length=1, max_length=300)
+    company: str = Field(..., min_length=1, max_length=300)
+    matchScore: Optional[float] = Field(None, ge=0, le=100)
+    url: Optional[str] = Field("", max_length=2000)
+    location: Optional[str] = Field("", max_length=300)
+    source: Optional[str] = Field("", max_length=100)
     status: Optional[str] = "Applied"
-    notes: Optional[str] = ""
+    notes: Optional[str] = Field("", max_length=2000)
+
+    @field_validator("jobId", "jobTitle", "company", "url", "location", "source", "notes", mode="before")
+    @classmethod
+    def _trim(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("jobId", "jobTitle", "company")
+    @classmethod
+    def _required_not_blank(cls, value):
+        if not value:
+            raise ValueError("field is required")
+        return value
+
+    @field_validator("status")
+    @classmethod
+    def _status(cls, value):
+        value = (value or "Applied").strip()
+        if value not in APPLICATION_STATUSES:
+            raise ValueError(f"status must be one of {APPLICATION_STATUSES}")
+        return value
 
 class JobSearch(BaseModel):
     keyword: str = Field(..., min_length=2, max_length=100)
@@ -247,7 +327,9 @@ async def register(user: UserRegister):
                 if key in _DEMO_USERS:
                     raise HTTPException(status_code=400, detail="Email already exists")
                 _DEMO_USERS[key] = {"id": user_id, "name": user.name, "email": user.email,
-                                    "phone": user.phone, "password": hashed,
+                                    "phone": user.phone or "", "password": hashed,
+                                    "profile": {"experience": 0, "skills": [], "targetRoles": [],
+                                                "targetCities": [], "targetCompanies": []},
                                     "created": datetime.utcnow().isoformat(timespec="seconds"),
                                     "locked": False, "last_login": None}
             print(f"[REGISTER] Created in-memory demo user")
@@ -399,55 +481,69 @@ async def password_reset_confirm(body: ResetConfirm):
     return {"message": "Password changed. You can now log in with your new password."}
 
 
+_PROFILE_DEFAULTS = {"experience": 0, "skills": [], "targetRoles": [],
+                     "targetCities": [], "targetCompanies": []}
+
+
+def _profile_response(email, name, phone, profile):
+    merged = {**_PROFILE_DEFAULTS, **(profile or {})}
+    return {"email": email, "name": name, "phone": phone or "", "profile": merged}
+
+
 @app.get("/api/profile")
 async def get_profile(current_user: dict = Depends(get_current_user)):
     """Get user profile."""
-    try:
-        uid = current_user['user_id']
-        print(f"[PROFILE] Getting profile for {uid}")
-        
-        if not FIREBASE_AVAILABLE:
-            demo = next((u for u in _DEMO_USERS.values() if u["id"] == uid), None)
-            if demo:
-                return {"email": demo["email"], "name": demo["name"], "phone": demo["phone"],
-                        "profile": {"experience": 0, "skills": [], "targetRoles": [],
-                                    "targetCities": [], "targetCompanies": []}}
-        data = FirestoreService.get_user_profile(uid)
-        if not data:
-            print(f"[PROFILE] Returning demo profile")
-            return {
-                'email': 'demo@example.com',
-                'name': 'Demo User',
-                'phone': '+91 9999999999',
-                'profile': {
-                    'experience': 0,
-                    'skills': [],
-                    'targetRoles': [],
-                    'targetCities': [],
-                    'targetCompanies': []
-                }
-            }
-        return data
-    except Exception as e:
-        print(f"[PROFILE] ERROR: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+    uid = current_user["user_id"]
+    if not FIREBASE_AVAILABLE:
+        demo = _demo_user_by_id(uid)
+        if not demo:
+            raise HTTPException(status_code=404, detail="Account not found")
+        return _profile_response(demo["email"], demo["name"], demo.get("phone"), demo.get("profile"))
+    data = await run_in_threadpool(FirestoreService.get_user_profile, uid)
+    if not data:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    return _profile_response(data.get("email", ""), data.get("name", ""),
+                             data.get("phone", ""), data.get("profile"))
+
 
 @app.put("/api/profile")
 async def update_profile(profile: UserProfile, current_user: dict = Depends(get_current_user)):
-    """Update user profile."""
-    try:
-        uid = current_user['user_id']
-        print(f"[PROFILE] Updating profile for {uid}")
-        
-        success = FirestoreService.update_user_profile(uid, profile.dict())
-        if success:
-            return {"message": "Profile updated successfully"}
+    """Update user profile. Demo mode persists in memory until the API restarts."""
+    uid = current_user["user_id"]
+    profile_data = {k: getattr(profile, k) for k in _PROFILE_DEFAULTS}
+    if not FIREBASE_AVAILABLE:
+        with _DEMO_LOCK:
+            demo = _demo_user_by_id(uid)
+            if not demo:
+                raise HTTPException(status_code=404, detail="Account not found")
+            demo.update(name=profile.name, phone=profile.phone, profile=profile_data)
+        return {"message": "Profile updated successfully",
+                **_profile_response(demo["email"], demo["name"], demo["phone"], demo["profile"])}
+    success = await run_in_threadpool(
+        FirestoreService.update_user_profile, uid,
+        {"name": profile.name, "phone": profile.phone, "profile": profile_data})
+    if not success:
         raise HTTPException(status_code=500, detail="Update failed")
-    except Exception as e:
-        print(f"[PROFILE] ERROR: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+    return {"message": "Profile updated successfully"}
+
 
 # ============= RESUME ROUTES =============
+def _public_resume(record: Dict) -> Dict:
+    """Resume metadata/text for the owner; never invent a storage URL."""
+    return {
+        "id": record.get("id"),
+        "name": record.get("name"),
+        "filename": record.get("filename"),
+        "isPrimary": bool(record.get("isPrimary")),
+        "uploadedDate": record.get("uploadedDate"),
+        "sizeBytes": record.get("sizeBytes"),
+        "storage": record.get("storage"),
+        "gcsUrl": record.get("gcsUrl"),
+        "text": record.get("text", ""),
+        "textCharacters": len(record.get("text") or ""),
+    }
+
+
 @app.post("/api/resumes/upload")
 async def upload_resume(
     file: UploadFile = File(...),
@@ -455,49 +551,105 @@ async def upload_resume(
     isPrimary: bool = Form(False),
     current_user: dict = Depends(get_current_user)
 ):
-    """Upload resume file."""
+    """Upload a PDF/DOCX/TXT resume (max 5 MB).
+
+    Demo mode keeps metadata and extracted text in API memory until restart.
+    Firebase mode uploads the bytes to Cloud Storage and stores metadata/text
+    in Firestore; if storage is unavailable the request fails instead of
+    returning a fake URL.
+    """
+    uid = current_user["user_id"]
+    clean_name = (name or "").strip()
+    if not clean_name or len(clean_name) > 100:
+        raise HTTPException(status_code=422, detail="Resume name is required (max 100 characters)")
+    filename = (file.filename or "").strip()
+    if not filename.lower().endswith(RESUME_EXTENSIONS):
+        raise HTTPException(status_code=415, detail="Upload a PDF, DOCX or TXT file")
+    contents = await file.read(MAX_RESUME_BYTES + 1)
+    if not contents:
+        raise HTTPException(status_code=422, detail="The uploaded file is empty")
+    if len(contents) > MAX_RESUME_BYTES:
+        raise HTTPException(status_code=413, detail="Resume file larger than 5 MB")
     try:
-        uid = current_user['user_id']
-        print(f"[RESUME] Uploading for {uid}: {file.filename}")
-        
-        contents = await file.read()
-        url = CloudStorageService.upload_resume_bytes(uid, contents, file.filename)
+        text = extract_cv_text(filename, contents)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=422, detail="Could not read text from this file")
+    if len(text.strip()) < 50:
+        raise HTTPException(status_code=422, detail="Too little text found in the resume (is it a scanned image?)")
+
+    rid = str(uuid.uuid4())
+    record = {
+        "id": rid, "name": clean_name, "filename": filename,
+        "isPrimary": bool(isPrimary),
+        "uploadedDate": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "sizeBytes": len(contents), "text": text[:30000],
+        "storage": "firebase" if FIREBASE_AVAILABLE else "demo-memory",
+        "gcsUrl": None,
+    }
+    if FIREBASE_AVAILABLE:
+        existing = await run_in_threadpool(FirestoreService.get_user_resumes, uid)
+        if any((r.get("name") or "").lower() == clean_name.lower() for r in existing):
+            raise HTTPException(status_code=409, detail="A resume with this name already exists")
+        url = await run_in_threadpool(
+            CloudStorageService.upload_resume_bytes, uid, contents, f"{rid}-{filename}")
         if not url:
-            url = f"https://storage.example.com/{file.filename}"
-        
-        rid = str(uuid.uuid4())
-        FirestoreService.save_resume(uid, rid, {'name': name, 'gcsUrl': url, 'isPrimary': isPrimary})
-        
-        return {"message": "Resume uploaded", "resume_id": rid, "url": url}
-    except Exception as e:
-        print(f"[RESUME] ERROR: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=502, detail="Resume storage is unavailable; nothing was saved")
+        record["gcsUrl"] = url
+        if isPrimary:
+            for old in existing:
+                if old.get("isPrimary") and old.get("id"):
+                    await run_in_threadpool(FirestoreService.update_resume, uid, old["id"], {"isPrimary": False})
+        if not await run_in_threadpool(FirestoreService.save_resume, uid, rid, record):
+            await run_in_threadpool(CloudStorageService.delete_resume, uid, f"{rid}-{filename}")
+            raise HTTPException(status_code=500, detail="Resume metadata could not be saved")
+    else:
+        with _DEMO_LOCK:
+            resumes = _DEMO_RESUMES.setdefault(uid, {})
+            if any(r["name"].lower() == clean_name.lower() for r in resumes.values()):
+                raise HTTPException(status_code=409, detail="A resume with this name already exists")
+            if isPrimary:
+                for old in resumes.values():
+                    old["isPrimary"] = False
+            resumes[rid] = record
+    admin.log_event("resume_uploaded", storage=record["storage"])
+    return {"message": "Resume uploaded", "resume_id": rid, "resume": _public_resume(record)}
+
 
 @app.get("/api/resumes")
 async def get_resumes(current_user: dict = Depends(get_current_user)):
-    """Get all user resumes."""
-    try:
-        uid = current_user['user_id']
-        print(f"[RESUME] Getting resumes for {uid}")
-        resumes = FirestoreService.get_user_resumes(uid)
-        return {"resumes": resumes if resumes else []}
-    except Exception as e:
-        print(f"[RESUME] ERROR: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+    """Get all user resumes, newest first."""
+    uid = current_user["user_id"]
+    if FIREBASE_AVAILABLE:
+        resumes = await run_in_threadpool(FirestoreService.get_user_resumes, uid)
+    else:
+        resumes = list(_DEMO_RESUMES.get(uid, {}).values())
+    resumes = sorted(resumes or [], key=lambda r: r.get("uploadedDate") or "", reverse=True)
+    return {"resumes": [_public_resume(r) for r in resumes]}
+
 
 @app.delete("/api/resumes/{resume_id}")
 async def delete_resume(resume_id: str, current_user: dict = Depends(get_current_user)):
-    """Delete resume."""
-    try:
-        uid = current_user['user_id']
-        print(f"[RESUME] Deleting {resume_id}")
-        ok = CloudStorageService.delete_resume(uid, resume_id)
-        if ok:
-            return {"message": "Resume deleted"}
+    """Delete one resume record (and its stored file in Firebase mode)."""
+    uid = current_user["user_id"]
+    if not FIREBASE_AVAILABLE:
+        with _DEMO_LOCK:
+            removed = _DEMO_RESUMES.get(uid, {}).pop(resume_id, None)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Resume not found")
+        return {"message": "Resume deleted"}
+    resumes = await run_in_threadpool(FirestoreService.get_user_resumes, uid)
+    record = next((r for r in resumes if r.get("id") == resume_id), None)
+    if not record:
+        raise HTTPException(status_code=404, detail="Resume not found")
+    if not await run_in_threadpool(FirestoreService.delete_resume, uid, resume_id):
         raise HTTPException(status_code=500, detail="Delete failed")
-    except Exception as e:
-        print(f"[RESUME] ERROR: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+    filename = record.get("filename") or ""
+    if filename:
+        await run_in_threadpool(CloudStorageService.delete_resume, uid, f"{resume_id}-{filename}")
+    return {"message": "Resume deleted"}
+
 
 # ============= JOB ROUTES =============
 # Jobs seen in recent searches, so a job can be fetched again by id.
@@ -543,13 +695,15 @@ async def apply_job(application: JobApplication, current_user: dict = Depends(ge
     """Track a job you applied to (or saved). Applying itself happens on the job's own site."""
     uid = current_user["user_id"]
     aid = str(uuid.uuid4())
-    record = application.dict()
-    if record.get("status") not in APPLICATION_STATUSES:
-        record["status"] = "Applied"
+    record = application.model_dump()
     record.update({"id": aid,
                    "appliedDate": datetime.utcnow().strftime("%Y-%m-%d")})
     if FIREBASE_AVAILABLE:
-        if not FirestoreService.save_job_application(uid, aid, record):
+        existing = await run_in_threadpool(FirestoreService.get_user_applications, uid)
+        for old in existing or []:
+            if old.get("jobId") == record["jobId"]:
+                return {"message": "Already tracked", "application_id": old.get("id")}
+        if not await run_in_threadpool(FirestoreService.save_job_application, uid, aid, record):
             raise HTTPException(status_code=500, detail="Save failed")
     else:
         with _DEMO_LOCK:
@@ -580,8 +734,8 @@ async def update_application(app_id: str, status: str, current_user: dict = Depe
         raise HTTPException(status_code=422, detail=f"Status must be one of {APPLICATION_STATUSES}")
     uid = current_user["user_id"]
     if FIREBASE_AVAILABLE:
-        if not FirestoreService.update_application_status(uid, app_id, status):
-            raise HTTPException(status_code=500, detail="Update failed")
+        if not await run_in_threadpool(FirestoreService.update_application_status, uid, app_id, status):
+            raise HTTPException(status_code=404, detail="Application not found")
     else:
         app_rec = _DEMO_APPS.get(uid, {}).get(app_id)
         if not app_rec:
@@ -594,7 +748,9 @@ async def update_application(app_id: str, status: str, current_user: dict = Depe
 async def delete_application(app_id: str, current_user: dict = Depends(get_current_user)):
     uid = current_user["user_id"]
     if FIREBASE_AVAILABLE:
-        raise HTTPException(status_code=501, detail="Not supported with Firebase yet")
+        if not await run_in_threadpool(FirestoreService.delete_application, uid, app_id):
+            raise HTTPException(status_code=404, detail="Application not found")
+        return {"message": "Deleted"}
     if not _DEMO_APPS.get(uid, {}).pop(app_id, None):
         raise HTTPException(status_code=404, detail="Application not found")
     return {"message": "Deleted"}
@@ -640,9 +796,16 @@ def extract_cv_text(filename: str, data: bytes) -> str:
     if name.endswith(".docx"):
         import io
         import docx
-        return "\n".join(p.text for p in docx.Document(io.BytesIO(data)).paragraphs)
+        document = docx.Document(io.BytesIO(data))
+        lines = [p.text for p in document.paragraphs]
+        for table in document.tables:
+            for row in table.rows:
+                cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if cells:
+                    lines.append(" | ".join(cells))
+        return "\n".join(line for line in lines if line.strip())
     if name.endswith(".txt"):
-        return data.decode("utf-8", errors="ignore")
+        return data.decode("utf-8-sig", errors="ignore")
     raise HTTPException(status_code=415, detail="Upload a PDF, DOCX or TXT file")
 
 
@@ -685,6 +848,9 @@ def _rank(cvs: List[Dict[str, str]], job_description: str) -> Dict:
             "semantic_score": r["semantic_score"],
             "matched_skills": r["matched_skills"],
             "missing_skills": r["missing_skills"],
+            "confidence": r.get("confidence"),
+            "score_band": r.get("score_band"),
+            "low_signal": r.get("low_signal", False),
             "top_evidence": r["evidence"][:3],
         })
     ranked.sort(key=lambda x: x["match_score"], reverse=True)
@@ -718,13 +884,13 @@ async def rank_cvs(req: RankRequest):
 
 @app.post("/api/match/rank/files")
 async def rank_cv_files(
-    files: List[UploadFile] = File(..., description="2–10 CVs as PDF, DOCX or TXT (max 5 MB each)"),
+    files: List[UploadFile] = File(..., description="1–10 CVs as PDF, DOCX or TXT (max 5 MB each)"),
     job_description: str = Form(..., min_length=50, max_length=30000),
 ):
     """Rank several uploaded CVs against one job description, best match first."""
     admin.feature_on("matching_enabled")
-    if len(files) > MAX_RANK_FILES:
-        raise HTTPException(status_code=422, detail=f"Upload at most {MAX_RANK_FILES} CVs")
+    if not files or len(files) > MAX_RANK_FILES:
+        raise HTTPException(status_code=422, detail=f"Upload between 1 and {MAX_RANK_FILES} CVs")
     cvs, skipped = [], []
     for f in files:
         data = await f.read()
@@ -828,6 +994,7 @@ async def admin_delete_user(email: str):
     with _DEMO_LOCK:
         _DEMO_USERS.pop(email.lower(), None)
         _DEMO_APPS.pop(u["id"], None)
+        _DEMO_RESUMES.pop(u["id"], None)
     admin.log_event("admin_deleted_user", email=email.lower())
     return {"ok": True}
 
@@ -860,6 +1027,7 @@ async def admin_clear(confirm: str = ""):
         n = len(_DEMO_USERS)
         _DEMO_USERS.clear()
         _DEMO_APPS.clear()
+        _DEMO_RESUMES.clear()
     admin.reset_metrics()
     usage.reset()
     admin.log_event("admin_cleared_demo_data", users_removed=n)

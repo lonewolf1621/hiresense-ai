@@ -81,15 +81,40 @@ class FirestoreService:
 
     @staticmethod
     def get_user_resumes(user_id: str):
-        """Get all user resumes"""
+        """Get all user resumes, including document ids."""
         if not FIREBASE_AVAILABLE:
             return []
-        
         try:
             resumes = db.collection('users').document(user_id).collection('resumes').stream()
-            return [doc.to_dict() for doc in resumes]
-        except:
+            return [{**(doc.to_dict() or {}), 'id': doc.id} for doc in resumes]
+        except Exception:
             return []
+
+    @staticmethod
+    def update_resume(user_id: str, resume_id: str, updates: Dict):
+        if not FIREBASE_AVAILABLE:
+            return True
+        try:
+            ref = db.collection('users').document(user_id).collection('resumes').document(resume_id)
+            if not ref.get().exists:
+                return False
+            ref.update(updates)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def delete_resume(user_id: str, resume_id: str):
+        if not FIREBASE_AVAILABLE:
+            return True
+        try:
+            ref = db.collection('users').document(user_id).collection('resumes').document(resume_id)
+            if not ref.get().exists:
+                return False
+            ref.delete()
+            return True
+        except Exception:
+            return False
 
     @staticmethod
     def save_job_application(user_id: str, app_id: str, app_data: Dict):
@@ -106,26 +131,40 @@ class FirestoreService:
 
     @staticmethod
     def get_user_applications(user_id: str):
-        """Get all user applications"""
+        """Get all user applications, including document ids."""
         if not FIREBASE_AVAILABLE:
             return []
-        
         try:
             apps = db.collection('users').document(user_id).collection('applications').stream()
-            return [doc.to_dict() for doc in apps]
-        except:
+            return [{**(doc.to_dict() or {}), 'id': doc.id} for doc in apps]
+        except Exception:
             return []
 
     @staticmethod
     def update_application_status(user_id: str, app_id: str, status: str):
-        """Update application status"""
+        """Update application status; False when the record does not exist."""
         if not FIREBASE_AVAILABLE:
             return True
-        
         try:
-            db.collection('users').document(user_id).collection('applications').document(app_id).update({'status': status})
+            ref = db.collection('users').document(user_id).collection('applications').document(app_id)
+            if not ref.get().exists:
+                return False
+            ref.update({'status': status})
             return True
-        except:
+        except Exception:
+            return False
+
+    @staticmethod
+    def delete_application(user_id: str, app_id: str):
+        if not FIREBASE_AVAILABLE:
+            return True
+        try:
+            ref = db.collection('users').document(user_id).collection('applications').document(app_id)
+            if not ref.get().exists:
+                return False
+            ref.delete()
+            return True
+        except Exception:
             return False
 
     @staticmethod
