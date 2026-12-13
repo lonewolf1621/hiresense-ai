@@ -59,6 +59,54 @@ def _rounded_percent(value):
     return int(round(float(value or 0)))
 
 
+def _set_flash(message, kind="success"):
+    """Queue a confirmation that survives the rerun after an action."""
+    st.session_state.flash_message = (kind, message)
+
+
+def _show_flash():
+    flash = st.session_state.pop("flash_message", None)
+    if not flash:
+        return
+    kind, message = flash
+    if kind == "error":
+        st.error(message)
+    elif kind == "warning":
+        st.warning(message)
+    else:
+        st.success(message)
+    try:
+        st.toast(message)
+    except Exception:
+        pass
+
+
+def _clear_session_state(state):
+    """Clear account/widget state on logout, preserving harmless caches."""
+    preserve = {key: state[key] for key in
+                ("visitor_id", "api_wake_started", "site_status", "status_checked", "flash_message")
+                if key in state}
+    for key in list(state.keys()):
+        del state[key]
+    state.update(preserve)
+    state["token"] = None
+    state["user_id"] = None
+    state["user_name"] = None
+
+
+def _filtered_applications(apps, status_filter):
+    if status_filter == "All":
+        return list(apps)
+    return [a for a in apps if a.get("status") == status_filter]
+
+
+PROFILE_ROLE_OPTIONS = ["ML Engineer", "AI Engineer", "Data Scientist", "Data Analyst",
+                        "Data Engineer", "Software Engineer", "Senior Developer", "Tech Lead",
+                        "Architect", "Manager", "Freelancer"]
+PROFILE_CITY_OPTIONS = ["London", "Manchester", "Birmingham", "Leeds", "Edinburgh", "Glasgow",
+                        "Bangalore", "Hyderabad", "Pune", "Delhi", "Mumbai", "Remote"]
+
+
 def wake_api():
     """Start waking the API in the background as soon as someone opens the app."""
     if st.session_state.get("api_wake_started"):
@@ -161,10 +209,12 @@ def login_page():
             st.markdown("---")
             st.subheader("Login to Your Account")
             
-            email = st.text_input("Email", placeholder="your@email.com")
-            password = st.text_input("Password", type="password", placeholder="Enter password")
-            
-            if st.button("🔓 Login", use_container_width=True, key="login_btn"):
+            with st.form("login_form"):
+                email = st.text_input("Email", placeholder="your@email.com", key="login_email")
+                password = st.text_input("Password", type="password", placeholder="Enter password",
+                                         key="login_password")
+                login_clicked = st.form_submit_button("🔓 Login", use_container_width=True)
+            if login_clicked:
                 email = email.strip()
                 if email and password:
                     with st.spinner("Logging in… (up to a minute if the server was asleep)"):
@@ -195,14 +245,16 @@ def login_page():
             st.markdown("---")
             st.subheader("Create New Account")
             
-            name = st.text_input("Full Name", placeholder="John Doe")
-            reg_email = st.text_input("Email", placeholder="your@email.com", key="reg_email")
-            phone = st.text_input("Phone", placeholder="+44 7XXX XXXXXX")
-            reg_password = st.text_input("Password", type="password", placeholder="At least 8 characters", key="reg_password")
-            st.caption("Demo mode: accounts are kept in memory and reset when the free server restarts. "
-                       "The CV matcher needs no account.")
-            
-            if st.button("✍️ Register", use_container_width=True, key="register_btn"):
+            with st.form("register_form"):
+                name = st.text_input("Full Name", placeholder="John Doe", key="reg_name")
+                reg_email = st.text_input("Email", placeholder="your@email.com", key="reg_email")
+                phone = st.text_input("Phone", placeholder="+44 7XXX XXXXXX", key="reg_phone")
+                reg_password = st.text_input("Password", type="password",
+                                             placeholder="At least 8 characters", key="reg_password")
+                st.caption("Demo mode: accounts are kept in memory and reset when the free server restarts. "
+                           "The CV matcher needs no account.")
+                register_clicked = st.form_submit_button("✍️ Register", use_container_width=True)
+            if register_clicked:
                 name, reg_email, phone = name.strip(), reg_email.strip(), phone.strip()
                 if name and "@" in reg_email and len(reg_password) >= 8:
                     with st.spinner("Creating your account… (up to a minute if the server was asleep)"):
@@ -291,9 +343,7 @@ def profile_page():
         col1, col2, col3 = st.columns(3)
         
         with col1:
-            role_options = ["ML Engineer", "AI Engineer", "Data Scientist", "Data Analyst",
-                            "Data Engineer", "Software Engineer", "Senior Developer", "Tech Lead",
-                            "Architect", "Manager", "Freelancer"]
+            role_options = list(PROFILE_ROLE_OPTIONS)
             role_options += [x for x in profile.get('targetRoles', []) if x not in role_options]
             target_roles = st.multiselect(
                 "Target Roles", role_options,
@@ -301,8 +351,7 @@ def profile_page():
             )
         
         with col2:
-            city_options = ["London", "Manchester", "Birmingham", "Leeds", "Edinburgh", "Glasgow",
-                            "Bangalore", "Hyderabad", "Pune", "Delhi", "Mumbai", "Remote"]
+            city_options = list(PROFILE_CITY_OPTIONS)
             city_options += [x for x in profile.get('targetCities', []) if x not in city_options]
             target_cities = st.multiselect(
                 "Target Cities", city_options,
@@ -335,7 +384,8 @@ def profile_page():
             
             if success:
                 st.session_state.user_name = update_data["name"]
-                st.success("✅ Profile updated successfully!")
+                _set_flash("✅ Profile updated successfully!")
+                st.rerun()
             else:
                 st.error(f"❌ Failed to update profile: {response}")
     else:
@@ -385,7 +435,7 @@ def resumes_page():
                 st.error(f"Could not reach the server: {e}")
             else:
                 if response.status_code in (200, 201):
-                    st.success("✅ Resume uploaded successfully!")
+                    _set_flash("✅ Resume uploaded successfully!")
                     st.rerun()
                 else:
                     try:
@@ -419,14 +469,25 @@ def resumes_page():
                 st.session_state.view_resume_id = rid
         with col3:
             if st.button("🗑️ Delete", key=f"del_{rid}", use_container_width=True):
+                st.session_state.confirm_delete_resume_id = rid
+                st.rerun()
+        if st.session_state.get("confirm_delete_resume_id") == rid:
+            st.warning(f"Delete resume “{resume.get('name')}”? This cannot be undone in demo mode.")
+            confirm_col, cancel_col = st.columns(2)
+            if confirm_col.button("Confirm delete resume", key=f"confirm_del_resume_{rid}",
+                                  use_container_width=True):
                 ok, resp = api_call("DELETE", f"/resumes/{rid}")
+                st.session_state.pop("confirm_delete_resume_id", None)
                 if ok:
                     if st.session_state.get("view_resume_id") == rid:
                         st.session_state.view_resume_id = None
-                    st.success("Resume deleted.")
-                    st.rerun()
+                    _set_flash("✅ Resume deleted.")
                 else:
-                    st.error(f"Delete failed: {resp}")
+                    _set_flash(f"Delete failed: {resp}", "error")
+                st.rerun()
+            if cancel_col.button("Cancel", key=f"cancel_del_resume_{rid}", use_container_width=True):
+                st.session_state.pop("confirm_delete_resume_id", None)
+                st.rerun()
         if st.session_state.get("view_resume_id") == rid:
             with st.expander(f"Preview: {resume.get('name')}", expanded=True):
                 if resume.get("gcsUrl"):
@@ -451,8 +512,14 @@ def track_job(job, status, score=None):
         "source": job.get("source", ""), "status": status,
     })
     if ok:
-        st.success("Added to My Applications" if resp.get("message") != "Already tracked"
-                   else "Already in My Applications")
+        tracked = st.session_state.setdefault("job_tracking_state", {})
+        # Do not downgrade an Applied job back to Saved in the UI.
+        if tracked.get(job["id"]) != "Applied" or status == "Applied":
+            tracked[job["id"]] = status
+        already = resp.get("message") == "Already tracked"
+        _set_flash(("ℹ️ Already in My Applications" if already else
+                    f"✅ {status}: {job['title']} at {job['company']} — see My Applications."))
+        st.rerun()
     else:
         st.error(f"Could not save: {resp}")
 
@@ -575,9 +642,16 @@ def render_job(job, scores, cv_text):
         if job.get("url"):
             b1.link_button("🔗 Apply on site", job["url"], use_container_width=True)
         score = scores.get(jid, {}).get("match_score")
-        if b2.button("✅ Mark as applied", key=f"applied_{jid}", use_container_width=True):
+        tracked_status = st.session_state.get("job_tracking_state", {}).get(jid)
+        if tracked_status:
+            st.caption(f"Tracking status: {tracked_status}")
+        if b2.button("✅ Applied" if tracked_status == "Applied" else "✅ Mark as applied",
+                     key=f"applied_{jid}", use_container_width=True,
+                     disabled=tracked_status == "Applied"):
             track_job(job, "Applied", score)
-        if b3.button("⭐ Save for later", key=f"save_{jid}", use_container_width=True):
+        if b3.button("⭐ Saved" if tracked_status in {"Saved", "Applied"} else "⭐ Save for later",
+                     key=f"save_{jid}", use_container_width=True,
+                     disabled=tracked_status in {"Saved", "Applied"}):
             track_job(job, "Saved", score)
         if b4.button("🧠 Match my CV", key=f"match_{jid}", use_container_width=True,
                      disabled=not cv_text):
@@ -620,10 +694,12 @@ def applications_page():
         col.metric(s, counts[s])
     status_filter = st.selectbox("Show", ["All"] + statuses, key="app_filter")
     st.markdown("---")
+    visible_apps = _filtered_applications(apps, status_filter)
+    if not visible_apps:
+        st.info(f"No applications with status “{status_filter}” yet. Choose All to see every tracked job.")
+        return
 
-    for a in apps:
-        if status_filter != "All" and a.get("status") != status_filter:
-            continue
+    for a in visible_apps:
         c1, c2, c3, c4 = st.columns([4, 2, 1, 1])
         title = f"**{a.get('jobTitle')}** · {a.get('company')}"
         if a.get("url"):
@@ -636,14 +712,28 @@ def applications_page():
         if new != current:
             ok, r = api_call("PUT", f"/applications/{a['id']}?status={new}")
             if ok:
+                _set_flash(f"✅ Status updated to {new}: {a.get('jobTitle')}")
                 st.rerun()
             st.error(f"Update failed: {r}")
         c3.write(f"⭐ {_rounded_percent(a['matchScore'])}%" if a.get("matchScore") is not None else "—")
         if c4.button("🗑️", key=f"del_app_{a['id']}", help="Remove"):
-            ok, r = api_call("DELETE", f"/applications/{a['id']}")
-            if ok:
+            st.session_state.confirm_delete_application_id = a["id"]
+            st.rerun()
+        if st.session_state.get("confirm_delete_application_id") == a["id"]:
+            st.warning(f"Remove “{a.get('jobTitle')}” from My Applications?")
+            confirm_col, cancel_col = st.columns(2)
+            if confirm_col.button("Confirm remove", key=f"confirm_del_app_{a['id']}",
+                                  use_container_width=True):
+                ok, r = api_call("DELETE", f"/applications/{a['id']}")
+                st.session_state.pop("confirm_delete_application_id", None)
+                if ok:
+                    _set_flash(f"✅ Removed from My Applications: {a.get('jobTitle')}")
+                else:
+                    _set_flash(f"Delete failed: {r}", "error")
                 st.rerun()
-            st.error(f"Delete failed: {r}")
+            if cancel_col.button("Cancel", key=f"cancel_del_app_{a['id']}", use_container_width=True):
+                st.session_state.pop("confirm_delete_application_id", None)
+                st.rerun()
         st.divider()
 
 # ============= CV <-> JOB MATCHER =============
@@ -720,6 +810,8 @@ def match_page():
         st.session_state.match_cv_text = SAMPLE_CV
         st.session_state.shared_jd_text = SAMPLE_JD
         st.session_state.match_cv_from_file = False
+        st.session_state.match_cv_sig = None
+        st.session_state.match_uploader_version = st.session_state.get("match_uploader_version", 0) + 1
         st.session_state.pop("match_result", None)
         st.session_state.pop("match_result_hash", None)
     if clear_col.button("Clear CV, job and result", use_container_width=True, key="match_clear_btn"):
@@ -1152,6 +1244,7 @@ def main():
     """Main app logic"""
     wake_api()
     show_banner()
+    _show_flash()
 
     if not st.session_state.token:
         login_tab, match_tab, admin_tab = st.tabs(["🔐 Login / Register", "🧠 Try the CV ↔ Job Matcher", "🛠️ Admin"])
@@ -1178,14 +1271,8 @@ def main():
             st.markdown("---")
             
             if selected == "Logout":
-                for key in ["token", "user_id", "user_name", "admin_token", "job_results",
-                            "job_scores", "jobs_cv_text", "jobs_cv_sig", "view_resume_id"]:
-                    st.session_state.pop(key, None)
-                st.session_state.token = None
-                st.session_state.user_id = None
-                st.session_state.user_name = None
-                st.success("Logged out successfully!")
-                time.sleep(1)
+                _set_flash("✅ Logged out successfully!")
+                _clear_session_state(st.session_state)
                 st.rerun()
         
         # Main content

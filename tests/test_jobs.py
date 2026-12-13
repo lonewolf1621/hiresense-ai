@@ -119,3 +119,42 @@ def test_worldwide_remote_is_labelled_and_local_jobs_come_first(monkeypatch):
     job_feeds._cache.clear()
     au = job_feeds.search("python", "", country="au")
     assert [j["company"] for j in au["jobs"]] == ["AU", "W"]
+
+
+def test_data_analyst_relevance_gate_drops_unrelated_remotive_titles(monkeypatch):
+    titles = [
+        "Data Analyst", "Senior Data Analyst", "Analytics Engineer",
+        "Business Intelligence Analyst", "Produktspezialist", "Produktmanager",
+        "Remote Office Assistant", "Inside Sales Representative",
+        "IT Service Desk Analyst", "Freelance Writer",
+    ]
+    jobs = [{**JOB, "id": f"job-{i}", "title": title, "company": f"Company {i}",
+             "location": "Remote (Worldwide)", "remote_scope": "Worldwide",
+             "description": "Data analyst role using SQL and Python for reporting.",
+             "tags": ["data"], "salary": "35, 3k-52k", "posted": "2026-12-13"}
+            for i, title in enumerate(titles)]
+    monkeypatch.setattr(job_feeds, "fetch_remotive", lambda kw: jobs)
+    monkeypatch.setattr(job_feeds, "fetch_arbeitnow", lambda kw: [])
+    job_feeds._cache.clear()
+    out = job_feeds.search("Data Analyst", "London", country="gb")
+    kept = [j["title"] for j in out["jobs"]]
+    assert kept[:2] == ["Data Analyst", "Senior Data Analyst"] or set(kept[:2]) == {
+        "Data Analyst", "Senior Data Analyst"}
+    assert {"Analytics Engineer", "Business Intelligence Analyst"} <= set(kept)
+    assert not ({"Produktspezialist", "Produktmanager", "Remote Office Assistant",
+                 "Inside Sales Representative", "IT Service Desk Analyst",
+                 "Freelance Writer"} & set(kept))
+    assert all(j["salary"] == "" for j in out["jobs"])  # malformed salary omitted
+    assert [j["relevance_score"] for j in out["jobs"]] == sorted(
+        [j["relevance_score"] for j in out["jobs"]], reverse=True)
+
+
+def test_salary_normalisation_formats_or_omits():
+    assert job_feeds.normalise_salary("35, 3k-52k", "gb") == ""
+    assert job_feeds.normalise_salary("$50k - $70k") == "$50k–$70k"
+    assert job_feeds.normalise_salary("£35,000-£52,000") == "£35k–£52k"
+    assert job_feeds.normalise_salary("35000-52000", "gb") == "£35k–£52k"
+    assert job_feeds.normalise_salary(45000, "gb") == "£45k"
+    assert job_feeds.normalise_salary("$25 per hour") == "$25/hour"
+    assert job_feeds.normalise_salary("Competitive", "gb") == ""
+    assert job_feeds.normalise_salary("2026", "gb") == ""  # bare year-like values are not trusted

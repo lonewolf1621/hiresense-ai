@@ -153,13 +153,202 @@ def _words(text: str) -> List[str]:
     return [w for w in re.findall(r"[a-z0-9+#.]+", (text or "").lower()) if w]
 
 
-def _matches_keyword(job: Dict, keyword: str) -> bool:
-    words = _words(keyword)
+def _normalise_phrase(text: str) -> str:
+    """Lower-case, punctuation-light text for phrase/token relevance checks."""
+    text = re.sub(r"[^a-z0-9+#.]+", " ", (text or "").lower())
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _token_variants(word: str) -> set:
+    variants = {word}
+    if word.endswith("ies") and len(word) > 4:
+        variants.add(word[:-3] + "y")
+    if word.endswith("s") and len(word) > 3:
+        variants.add(word[:-1])
+    if word == "analytics":
+        variants.add("analytic")
+    if word == "analytic":
+        variants.add("analytics")
+    return variants
+
+
+def _contains_token(text: str, word: str) -> bool:
+    tokens = set(_words(text))
+    return bool(tokens & _token_variants(word))
+
+
+def _contains_phrase(text: str, phrase: str) -> bool:
+    return f" {_normalise_phrase(phrase)} " in f" {_normalise_phrase(text)} "
+
+
+_QUERY_EXPANSIONS = {
+    "ml": ["machine learning"],
+    "ai": ["artificial intelligence"],
+    "bi": ["business intelligence"],
+    "data analyst": ["analytics analyst", "data analytics", "business intelligence analyst",
+                      "reporting analyst", "analytics engineer"],
+    "machine learning engineer": ["ml engineer", "ai engineer", "machine learning"],
+    "ml engineer": ["machine learning engineer", "ai engineer", "machine learning"],
+    "ai engineer": ["artificial intelligence engineer", "machine learning engineer", "ml engineer"],
+    "data scientist": ["data science", "machine learning scientist"],
+    "data engineer": ["analytics engineer", "data platform engineer"],
+}
+
+
+def relevance_score(job: Dict, keyword: str) -> int:
+    """Score title/tags strongly and description weakly for a search phrase.
+
+    This is a gate against broad job-board search results: a Data Analyst
+    search should not surface sales, office-assistant, service-desk or writer
+    roles merely because a long description mentions data once.
+    """
+    query = _normalise_phrase(keyword)
+    words = [w for w in _words(query) if w not in {"senior", "junior", "lead", "principal", "staff"}]
     if not words:
-        return True
-    title = job["title"].lower()
-    haystack = title + " " + " ".join(job.get("tags", [])).lower()
-    return all(w in haystack for w in words)
+        return 100
+    title = job.get("title", "")
+    tags = " ".join(str(t) for t in job.get("tags", []) or [])
+    description = job.get("description", "")
+    score = 0
+
+    expansions = _QUERY_EXPANSIONS.get(query, [])
+    if _contains_phrase(title, query):
+        score = max(score, 100)
+    elif any(_contains_phrase(title, phrase) for phrase in expansions):
+        score = max(score, 92)
+    elif all(_contains_token(title, w) for w in words):
+        score = max(score, 85)
+    else:
+        title_hits = sum(_contains_token(title, w) for w in words)
+        if title_hits:
+            score = max(score, 18 * title_hits)
+        # Genuine neighbouring analytics titles for analyst searches.
+        if "analyst" in words and any(_contains_token(title, w) for w in
+                                       ("analyst", "analytics", "reporting")) and any(
+                _contains_phrase(title, phrase) for phrase in
+                ("data", "analytics", "business intelligence", "reporting", "insight", "insights")):
+            score = max(score, 62)
+        if "engineer" in words and _contains_token(title, "engineer") and title_hits >= 2:
+            score = max(score, 62)
+
+    if _contains_phrase(tags, query) or any(_contains_phrase(tags, p) for p in expansions):
+        score = max(score, 60)
+    elif all(_contains_token(tags, w) for w in words):
+        score = max(score, 52)
+    else:
+        tag_hits = sum(_contains_token(tags, w) for w in words)
+        if tag_hits:
+            score = max(score, 12 * tag_hits)
+
+    if _contains_phrase(description, query) or any(_contains_phrase(description, p) for p in expansions):
+        score = max(score, 34)
+        # A generic shared word such as "analyst" is not enough: an IT
+        # Service Desk Analyst is not a Data Analyst just because the long
+        # description mentions the searched role.
+        specific_title_hit = any(_contains_token(title, w) for w in words
+                                 if w not in {"analyst", "engineer", "manager", "developer"})
+        if specific_title_hit:
+            score = max(score, 52)
+    elif all(_contains_token(description, w) for w in words):
+        score = max(score, 24)
+        specific_title_hit = any(_contains_token(title, w) for w in words
+                                 if w not in {"analyst", "engineer", "manager", "developer"})
+        if specific_title_hit:
+            score = max(score, 46)
+    # Clearly different functions stay below the multi-word gate unless the
+    # exact searched phrase is in the title (e.g. "Sales Data Analyst").
+    different_function = any(_contains_phrase(title, phrase) for phrase in (
+        "service desk", "help desk", "office assistant", "inside sales",
+        "sales representative", "customer support", "freelance writer",
+        "product manager", "produktspezialist", "produktmanager"))
+    if different_function and not _contains_phrase(title, query):
+        score = min(score, 40)
+    return score
+
+
+def _is_relevant(job: Dict, keyword: str) -> bool:
+    words = _words(keyword)
+    threshold = 20 if len(words) <= 1 else 45
+    return relevance_score(job, keyword) >= threshold
+
+
+def _matches_keyword(job: Dict, keyword: str) -> bool:
+    return _is_relevant(job, keyword)
+
+
+_CURRENCY_BY_COUNTRY = {
+    "gb": "£", "in": "₹", "us": "$", "ca": "$", "au": "$", "sg": "S$",
+    "de": "€", "fr": "€", "nl": "€", "ie": "€",
+}
+
+
+def _format_salary_amount(amount: float, currency: str) -> str:
+    if amount >= 1000:
+        value = amount / 1000
+        text = f"{value:.1f}".rstrip("0").rstrip(".") + "k"
+    elif amount == int(amount):
+        text = f"{int(amount):,}"
+    else:
+        text = f"{amount:,.2f}".rstrip("0").rstrip(".")
+    return f"{currency}{text}" if currency else text
+
+
+def normalise_salary(raw, country: Optional[str] = None) -> str:
+    """Return a clean salary string, or '' when the source value is unsafe.
+
+    Job feeds occasionally emit malformed values such as ``35, 3k-52k``.
+    Displaying those verbatim damages trust, so ambiguous values are omitted
+    rather than guessed.
+    """
+    if raw is None:
+        return ""
+    if isinstance(raw, (int, float)):
+        if raw <= 0:
+            return ""
+        return _format_salary_amount(float(raw), _CURRENCY_BY_COUNTRY.get((country or "").lower(), ""))
+    text = str(raw).strip()
+    if not text or text.lower() in {"competitive", "not disclosed", "undisclosed", "n/a"}:
+        return ""
+    # The known malformed pattern has a comma used as a broken thousands
+    # separator followed by another k amount; never show it verbatim.
+    if re.search(r"\d\s*,\s*\d+(?:\.\d+)?\s*k\b", text, re.I):
+        return ""
+    currency = ""
+    for symbol in ("S$", "£", "€", "₹", "$"):
+        if symbol in text:
+            currency = symbol
+            break
+    if not currency:
+        code = re.search(r"\b(GBP|EUR|USD|INR|CAD|AUD|SGD)\b", text, re.I)
+        if code:
+            currency = {"GBP": "£", "EUR": "€", "USD": "$", "INR": "₹",
+                        "CAD": "$", "AUD": "$", "SGD": "S$"}[code.group(1).upper()]
+    explicit_currency = bool(currency)
+    if not currency and country:
+        currency = _CURRENCY_BY_COUNTRY.get(country.lower(), "")
+    amounts = []
+    for match in re.finditer(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k)?\b", text, re.I):
+        amount = float(match.group(1).replace(",", ""))
+        if match.group(2):
+            amount *= 1000
+        amounts.append(amount)
+    if not amounts or len(amounts) > 2 or any(a <= 0 for a in amounts):
+        return ""
+    # Reject implausible bare numbers that are probably years, IDs or counts.
+    if not explicit_currency and not re.search(r"\bk\b|salary|per\s+(year|annum|month|hour)|/\s*(year|month|hour)", text, re.I):
+        if max(amounts) < 10000:
+            return ""
+    if len(amounts) == 2 and amounts[1] < amounts[0]:
+        return ""
+    period = ""
+    if re.search(r"per\s+hour|hourly|/\s*(hour|hr)\b", text, re.I):
+        period = "/hour"
+    elif re.search(r"per\s+month|monthly|/\s*month\b", text, re.I):
+        period = "/month"
+    if len(amounts) == 2 and amounts[0] != amounts[1]:
+        return (f"{_format_salary_amount(amounts[0], currency)}–"
+                f"{_format_salary_amount(amounts[1], currency)}{period}")
+    return f"{_format_salary_amount(amounts[0], currency)}{period}"
 
 
 def classify(job: Dict, location: str = "", country: Optional[str] = None) -> Optional[str]:
@@ -229,7 +418,7 @@ def fetch_remotive(keyword: str) -> List[Dict]:
             "url": j.get("url", ""),
             "source": "Remotive",
             "posted": (j.get("publication_date") or "")[:10],
-            "salary": j.get("salary") or "",
+            "salary": normalise_salary(j.get("salary") or ""),
             "tags": j.get("tags") or [],
         })
     return jobs
@@ -283,7 +472,8 @@ def fetch_adzuna(keyword: str, location: str, country: Optional[str]) -> List[Di
     jobs = []
     for j in r.json().get("results", []):
         lo, hi = j.get("salary_min"), j.get("salary_max")
-        salary = f"{lo:,.0f}–{hi:,.0f}" if lo and hi and lo != hi else (f"{lo:,.0f}" if lo else "")
+        salary = (normalise_salary(f"{lo}-{hi}", cc) if lo and hi and lo != hi
+                  else normalise_salary(lo, cc))
         jobs.append({
             "id": _job_id("adzuna", str(j.get("id"))),
             "title": j.get("title", ""),
@@ -340,10 +530,15 @@ def search(keyword: str, location: str = "", source: Optional[str] = None,
                 found = fut.result()
                 kept = []
                 for j in found:
+                    score = relevance_score(j, keyword)
+                    if score < (20 if len(_words(keyword)) <= 1 else 45):
+                        continue
                     # Adzuna already filtered by country/location server-side.
                     fit = "local" if name == "adzuna" else classify(j, location, country)
                     if fit:
-                        kept.append({**j, "fit": fit})
+                        salary_country = j.get("country") or (country if name == "adzuna" else None)
+                        kept.append({**j, "fit": fit, "relevance_score": score,
+                                     "salary": normalise_salary(j.get("salary", ""), salary_country)})
                 found = kept
                 jobs.extend(found)
                 status[name] = {"ok": True, "count": len(found)}
@@ -352,7 +547,8 @@ def search(keyword: str, location: str = "", source: Optional[str] = None,
 
     order = {"local": 0, "remote_country": 1, "any": 1, "remote_worldwide": 2}
     jobs.sort(key=lambda x: x.get("posted", ""), reverse=True)
-    jobs.sort(key=lambda x: order.get(x.get("fit"), 3))   # stable: local first, newest first
+    jobs.sort(key=lambda x: order.get(x.get("fit"), 3))   # location fit second
+    jobs.sort(key=lambda x: x.get("relevance_score", 0), reverse=True)  # relevance first
     seen, unique = set(), []
     for j in jobs:
         k = (j["title"].lower(), j["company"].lower())
