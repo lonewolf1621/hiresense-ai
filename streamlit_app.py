@@ -350,6 +350,11 @@ def api_call(method, endpoint, data=None):
 # ============= AUTH PAGES =============
 def forgot_password_box():
     """Two steps: email me a code, then enter the code and a new password."""
+    if (st.session_state.get("site_status") or {}).get("password_reset_email") is False:
+        # Email sending isn't configured on the API yet: say so plainly instead of a dead form.
+        st.caption("🔑 Forgot your password? Email reset isn't switched on in this demo yet. "
+                   "Demo accounts are cleared when the server restarts, so you can simply register again.")
+        return
     with st.expander("🔑 Forgot password?", expanded=bool(st.session_state.get("reset_email"))):
         if not st.session_state.get("reset_email"):
             with st.form("reset_request"):
@@ -1048,11 +1053,43 @@ Experience with A/B testing, statistics, data visualisation and stakeholder comm
 Knowledge of Tableau, dbt and data quality checks would be an advantage."""
 
 
+SAMPLE_RANK_CVS = {
+    "sample_strong_data_analyst.txt": SAMPLE_CV,
+    "sample_reporting_analyst.txt": """Reporting Analyst with two years of experience producing weekly Excel reports.
+Maintained spreadsheets and pivot tables for the finance team and answered ad-hoc data requests.
+Some SQL for pulling sales figures; presented monthly results to department managers.""",
+    "sample_registered_nurse.txt": """Registered Nurse with five years of experience on a busy surgical ward.
+Administered medication, monitored patients after surgery and kept accurate care records.
+Trained new nursing staff and worked closely with doctors, families and pharmacy teams.""",
+}
+
+
 def _matcher_privacy_notice():
     st.info("Privacy/demo notice: CVs and job descriptions are sent to the matching API to calculate "
             "the score. This matcher does not save them to an account. Demo accounts and saved "
             "resumes/applications are kept in memory and reset when the free server restarts. "
             "Do not upload documents you are not comfortable sending to the demo API.")
+
+
+def _set_jd(text: str) -> None:
+    """Replace the job description in both modes (sample / clear buttons)."""
+    st.session_state._jd_store = text
+    st.session_state._jd_owner = None
+
+
+def _jd_area(label: str, height: int, key: str) -> str:
+    """Job description box; single and rank mode each draw their own, sharing one value.
+
+    Streamlit forgets or resets a widget's value when it isn't drawn, so a box shared
+    between modes used to come back empty. Keep the value in _jd_store and load it into
+    whichever box is drawn when the mode changes.
+    """
+    if st.session_state.get("_jd_owner") != key or key not in st.session_state:
+        st.session_state[key] = st.session_state.get("_jd_store", "")
+        st.session_state._jd_owner = key
+    value = st.text_area(label, height=height, key=key)
+    st.session_state._jd_store = value
+    return value
 
 
 def match_page():
@@ -1072,7 +1109,7 @@ def match_page():
     sample_col, clear_col = st.columns(2)
     if sample_col.button("Try sample CV + job", use_container_width=True, key="match_sample_btn"):
         st.session_state.match_cv_text = SAMPLE_CV
-        st.session_state.shared_jd_text = SAMPLE_JD
+        _set_jd(SAMPLE_JD)
         st.session_state.match_cv_from_file = False
         st.session_state.match_cv_sig = None
         st.session_state.match_uploader_version = st.session_state.get("match_uploader_version", 0) + 1
@@ -1080,7 +1117,7 @@ def match_page():
         st.session_state.pop("match_result_hash", None)
     if clear_col.button("Clear CV, job and result", use_container_width=True, key="match_clear_btn"):
         st.session_state.match_cv_text = ""
-        st.session_state.shared_jd_text = ""
+        _set_jd("")
         st.session_state.match_cv_from_file = False
         st.session_state.match_cv_sig = None
         st.session_state.match_uploader_version = st.session_state.get("match_uploader_version", 0) + 1
@@ -1102,11 +1139,15 @@ def match_page():
             elif st.session_state.get("match_cv_from_file"):
                 st.session_state.match_cv_text = ""
                 st.session_state.match_cv_from_file = False
+        if "match_cv_text" not in st.session_state:
+            # Streamlit drops the box's value while rank mode is shown; bring it back.
+            st.session_state.match_cv_text = st.session_state.get("_cv_store", "")
         cv_text = st.text_area("…or paste it", height=300, key="match_cv_text")
+        st.session_state._cv_store = cv_text
         st.caption(f"{len(cv_text.strip())} characters")
     with col2:
         st.subheader("Job description")
-        jd_text = st.text_area("Paste the job description", height=380, key="shared_jd_text")
+        jd_text = _jd_area("Paste the job description", 380, "jd_single")
         st.caption(f"{len(jd_text.strip())} characters")
 
     current_hash = _hash_text(cv_text, jd_text)
@@ -1193,7 +1234,10 @@ def match_page():
                        key="match_report_dl")
     method = result.get("method")
     if method == "embeddings":
-        st.caption(f"Method: embeddings ({result.get('model')}) + FAISS · weights {result.get('weights')}")
+        w = result.get("weights") or {}
+        st.caption(f"How this was scored: {round(w.get('skills', 0.6) * 100)}% recognised skills + "
+                   f"{round(w.get('semantic', 0.4) * 100)}% meaning-based evidence match "
+                   "(MiniLM sentence embeddings with FAISS search).")
     elif method:
         st.caption("Method: lexical fallback (embedding model not loaded yet). Try again in a minute.")
 
@@ -1230,31 +1274,47 @@ def match_report(result):
 
 def rank_section():
     """Rank 1–10 CVs against one job with /api/match/rank/files."""
-    if st.button("Clear ranking inputs and result", use_container_width=True, key="rank_clear_btn"):
-        st.session_state.shared_jd_text = ""
+    sample_col, clear_col = st.columns(2)
+    if sample_col.button("Try 3 sample CVs + job", use_container_width=True, key="rank_sample_btn"):
+        _set_jd(SAMPLE_JD)
+        st.session_state.rank_use_samples = True
+        st.session_state.rank_uploader_version = st.session_state.get("rank_uploader_version", 0) + 1
+        st.session_state.pop("rank_result", None)
+        st.session_state.pop("rank_result_hash", None)
+    if clear_col.button("Clear ranking inputs and result", use_container_width=True, key="rank_clear_btn"):
+        _set_jd("")
+        st.session_state.rank_use_samples = False
         st.session_state.rank_uploader_version = st.session_state.get("rank_uploader_version", 0) + 1
         st.session_state.pop("rank_result", None)
         st.session_state.pop("rank_result_hash", None)
     uploader_key = f"rank_files_{st.session_state.get('rank_uploader_version', 0)}"
     files = st.file_uploader("Upload 1–10 CVs (PDF, DOCX or TXT, max 5 MB each)",
                              type=["pdf", "docx", "txt"], accept_multiple_files=True, key=uploader_key)
-    jd_text = st.text_area("Job description", height=250, key="shared_jd_text")
+    jd_text = _jd_area("Job description", 250, "jd_rank")
     st.caption(f"{len(jd_text.strip())} characters · the job description is shared with single-match mode.")
-    file_sigs = [_file_signature(f) for f in files] if files else []
+    if files:
+        st.session_state.rank_use_samples = False      # real uploads replace the samples
+    use_samples = bool(st.session_state.get("rank_use_samples")) and not files
+    if use_samples:
+        st.caption("Using 3 sample CVs: " + ", ".join(SAMPLE_RANK_CVS) + ". Upload your own files to replace them.")
+    file_sigs = [_file_signature(f) for f in files] if files else (["samples"] if use_samples else [])
     current_hash = _hash_text(jd_text, json.dumps(file_sigs))
 
     if st.button("🏆 Rank CVs", type="primary", use_container_width=True, key="rank_btn"):
-        if not files or len(files) > 10:
-            st.warning("Upload between 1 and 10 CVs.")
+        if (not files and not use_samples) or (files and len(files) > 10):
+            st.warning("Upload between 1 and 10 CVs, or click Try 3 sample CVs + job.")
             return
-        oversized = [f.name for f in files if len(f.getvalue()) > MAX_UPLOAD_BYTES]
+        oversized = [f.name for f in files or [] if len(f.getvalue()) > MAX_UPLOAD_BYTES]
         if oversized:
             st.error("These files are larger than 5 MB: " + ", ".join(oversized))
             return
         if len(jd_text.strip()) < 50:
             st.warning("The job description needs at least 50 characters.")
             return
-        payload = [("files", (f.name, f.getvalue(), f.type or "application/octet-stream")) for f in files]
+        if use_samples:
+            payload = [("files", (n, t.encode(), "text/plain")) for n, t in SAMPLE_RANK_CVS.items()]
+        else:
+            payload = [("files", (f.name, f.getvalue(), f.type or "application/octet-stream")) for f in files]
         with st.spinner("Ranking… (the free server can take up to a minute to wake up)"):
             try:
                 resp = requests.post(f"{API_BASE_URL}/match/rank/files", data={"job_description": jd_text},
@@ -1514,7 +1574,8 @@ def main():
     _show_flash()
 
     if not st.session_state.token:
-        login_tab, match_tab, admin_tab = st.tabs(["🔐 Login / Register", "🧠 Try the CV ↔ Job Matcher", "🛠️ Admin"])
+        # Matcher first: it needs no account, and it's what visitors come to try.
+        match_tab, login_tab, admin_tab = st.tabs(["🧠 Try the matcher (no login)", "🔐 Login / Register", "🛠️ Admin"])
         with login_tab:
             login_page()
         with match_tab:
