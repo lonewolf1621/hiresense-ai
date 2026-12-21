@@ -964,7 +964,7 @@ class AdminSettings(BaseModel):
 @app.get("/api/status")
 async def public_status():
     """Public: maintenance banner and which features are on (used by the front end)."""
-    return {k: v for k, v in admin.settings.items()}
+    return {**admin.settings, "password_reset_email": password_reset.email_configured()}
 
 
 @app.get("/api/admin/stats", dependencies=[Depends(admin.require_admin)])

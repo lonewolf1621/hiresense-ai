@@ -44,6 +44,9 @@ def test_expanded_skill_vocabulary_and_aliases():
 def test_data_analyst_skills_are_matched_not_claimed_missing():
     result = matcher.match(CV, JD)
     assert {"python", "sql", "excel", "power bi", "etl", "a/b testing"} <= set(result["matched_skills"])
+    # "statistical analysis" in the CV satisfies "statistics" in the job (seen on the live sample)
+    assert "statistics" in result["matched_skills"] and "statistics" not in result["missing_skills"]
+    assert "statistical analysis" not in result.get("extra_skills", [])
     assert result["skill_score"] is not None and result["skill_score"] > 50
     assert result["confidence"] in {"medium", "high"}
     assert result["low_signal"] is False
@@ -248,13 +251,21 @@ def test_streamlit_apptest_sample_clear_and_admin_empty_warning(monkeypatch):
     assert not at.exception
     assert at.session_state["match_uploader_version"] == 1
     assert "Data Analyst" in next(x.value for x in at.text_area if x.key == "match_cv_text")
-    assert "Data Analyst" in next(x.value for x in at.text_area if x.key == "shared_jd_text")
+    assert "Data Analyst" in next(x.value for x in at.text_area if x.key == "jd_single")
+
+    # Switching to rank mode and back keeps both boxes (they used to come back empty)
+    at.radio(key="match_mode").set_value("Rank several CVs for one job").run(timeout=30)
+    assert "Data Analyst" in next(x.value for x in at.text_area if x.key == "jd_rank")
+    assert "Try 3 sample CVs + job" in {b.label for b in at.button}
+    at.radio(key="match_mode").set_value("One CV, detailed report").run(timeout=30)
+    assert "Data Analyst" in next(x.value for x in at.text_area if x.key == "match_cv_text")
+    assert "Data Analyst" in next(x.value for x in at.text_area if x.key == "jd_single")
 
     next(b for b in at.button if b.label == "Clear CV, job and result").click().run(timeout=30)
     assert not at.exception
     assert at.session_state["match_uploader_version"] == 2
     assert next(x.value for x in at.text_area if x.key == "match_cv_text") == ""
-    assert next(x.value for x in at.text_area if x.key == "shared_jd_text") == ""
+    assert next(x.value for x in at.text_area if x.key == "jd_single") == ""
 
     next(b for b in at.button if b.label == "Unlock").click().run(timeout=30)
     assert not at.exception

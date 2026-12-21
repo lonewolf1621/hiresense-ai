@@ -14,6 +14,7 @@ showErrorDetails = false
 toolbarMode = "viewer"
 
 [server]
-maxUploadSize = 100
+# MB; CVs are small, and the app rejects anything over 5 MB anyway
+maxUploadSize = 5
 headless = true
 runOnSave = false

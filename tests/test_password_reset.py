@@ -136,3 +136,10 @@ def test_brevo_request_shape(monkeypatch):
     body = kw["json"]
     assert body["sender"]["email"] == "owner@example.com" and body["to"] == [{"email": "u@example.com", "name": "<b>Ann</b>"}]
     assert "123456" in body["htmlContent"] and "<b>Ann</b>" not in body["htmlContent"]
+
+
+def test_status_says_whether_reset_email_works(monkeypatch):
+    """The front end hides the reset form when email isn't configured."""
+    assert client.get("/api/status").json()["password_reset_email"] is True     # fixture sets both vars
+    monkeypatch.delenv("BREVO_API_KEY")
+    assert client.get("/api/status").json()["password_reset_email"] is False

@@ -26,7 +26,7 @@ flowchart LR
     SC --> OUT[Score, matched / missing skills,<br/>evidence, suggestions]
 ```
 
-1. **Skill extraction** from both texts against a curated vocabulary of 179 skills (plus 72 aliases), with aliases (`k8s` → kubernetes, `sklearn` → scikit-learn, "retrieval-augmented generation" → RAG) and guards against ordinary words (`go`, `rest`, `node`) being read as skills.
+1. **Skill extraction** from both texts against a curated vocabulary of 178 skills (plus 74 aliases), with aliases (`k8s` → kubernetes, `sklearn` → scikit-learn, "retrieval-augmented generation" → RAG) and guards against ordinary words (`go`, `rest`, `node`) being read as skills.
 2. **Requirement filtering:** job-advert boilerplate (company intro, benefits) is skipped; only requirement and duty sentences are scored.
 3. **Retrieval:** the CV is split into bullets/sentences and embedded with the `all-MiniLM-L6-v2` Sentence Transformer (384 dimensions), run through ONNX Runtime via `fastembed` so it fits a 512 MB instance without PyTorch. The chunks go into a FAISS inner-product index, and each job requirement retrieves the CV line that supports it best.
 4. **Scoring:** `match = 0.6 × recognised-skill coverage + 0.4 × semantic coverage`, where semantic coverage is the mean calibrated similarity of the best evidence per requirement. Responses also include `confidence`, `score_band`, `low_signal` and evidence `strength`; gibberish/low-signal text is capped and marked low confidence instead of being presented as a meaningful fit. Evidence is shown in job-description order. If the model cannot load, the service falls back to lexical similarity and says so in the response (`"method": "lexical"`).
@@ -169,7 +169,7 @@ benchmarks/                  Public fit benchmark, feature experiment and result
 
 - **Job search** uses public feeds: Remotive (remote jobs worldwide) and Arbeitnow (Europe) need no key; UK, US, India and other on-site jobs come from Adzuna when `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` are set. Adzuna returns shortened descriptions. The older Indeed/Naukri/Internshala scrapers in `scrapers/` are not used.
 - **Demo storage:** without Firebase, accounts, profiles, resumes and applications are kept in API memory and reset on restart; resume previews use extracted text and no public file URL is created.
-- **Skill vocabulary** covers 179 recognised skills, mainly tech/data/business with some healthcare terms; unrecognised requirements rely on the semantic score and are labelled as such.
+- **Skill vocabulary** covers 178 recognised skills, mainly tech/data/business with some healthcare terms; unrecognised requirements rely on the semantic score and are labelled as such.
 - Planned: a learned fit model on top of the current signals (benchmarked at ROC-AUC 0.59 vs 0.55), and optional LLM re-ranking of the top requirements.
 
 ## License
