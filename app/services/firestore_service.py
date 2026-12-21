@@ -141,15 +141,15 @@ class FirestoreService:
             return []
 
     @staticmethod
-    def update_application_status(user_id: str, app_id: str, status: str):
-        """Update application status; False when the record does not exist."""
+    def update_application_status(user_id: str, app_id: str, status: str, updates: Dict = None):
+        """Update application status (plus optional fields); False if missing."""
         if not FIREBASE_AVAILABLE:
             return True
         try:
             ref = db.collection('users').document(user_id).collection('applications').document(app_id)
             if not ref.get().exists:
                 return False
-            ref.update({'status': status})
+            ref.update({'status': status, **(updates or {})})
             return True
         except Exception:
             return False

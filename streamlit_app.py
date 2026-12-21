@@ -33,12 +33,15 @@ if 'visitor_id' not in st.session_state:
 
 
 def visitor_headers():
+    if not st.session_state.get("visitor_id"):
+        import uuid
+        st.session_state.visitor_id = uuid.uuid4().hex
     return {"X-Visitor-Id": st.session_state.visitor_id}
 
 
 def get_headers():
     """Get request headers with auth token"""
-    if st.session_state.token:
+    if st.session_state.get("token"):
         return {"Authorization": f"Bearer {st.session_state.token}", **visitor_headers()}
     return visitor_headers()
 
@@ -75,6 +78,8 @@ def _show_flash():
         st.error(message)
     elif kind == "warning":
         st.warning(message)
+    elif kind == "info":
+        st.info(message)
     else:
         st.success(message)
     try:
@@ -83,11 +88,21 @@ def _show_flash():
         pass
 
 
-def _clear_session_state(state):
-    """Clear account/widget state on logout, preserving harmless caches."""
-    preserve = {key: state[key] for key in
-                ("visitor_id", "api_wake_started", "site_status", "status_checked", "flash_message")
-                if key in state}
+def _clear_session_state(state, preserve_registration=False):
+    """Clear account/widget state on logout, preserving harmless caches.
+
+    ``preserve_registration`` is used only for an explicit logout: a queued
+    Enter-plus-click registration submission can be delivered after the
+    auto-login/logout transition, and the short-lived guard must survive that
+    transition so it is ignored instead of reaching the API as a duplicate.
+    It is deliberately not preserved after an expired-token/demo-reset clear,
+    where the account may no longer exist and re-registering must be allowed.
+    """
+    preserve_keys = ["visitor_id", "api_wake_started", "site_status",
+                     "status_checked", "flash_message"]
+    if preserve_registration:
+        preserve_keys += ["registration_guard", "registration_completed_key"]
+    preserve = {key: state[key] for key in preserve_keys if key in state}
     for key in list(state.keys()):
         del state[key]
     state.update(preserve)
@@ -175,8 +190,115 @@ def _job_expanded(job_id, state=None):
     return (st.session_state if state is None else state).get("expanded_job_id") == job_id
 
 
+def _job_identity_keys(job):
+    """Keys that identify the same advert across feeds/sections."""
+    keys = []
+    if job.get("id"):
+        keys.append(("id", str(job["id"])))
+    url = (job.get("url") or "").strip().lower().rstrip("/")
+    if url:
+        keys.append(("url", url))
+    title = re.sub(r"\s+", " ", (job.get("title") or "").strip().lower())
+    company = re.sub(r"\s+", " ", (job.get("company") or "").strip().lower())
+    location = re.sub(r"\s+", " ", (job.get("location") or "").strip().lower())
+    if title and company:
+        # Same title/company/location from two feeds is the same advert with
+        # an identical card header; rendering both looks like a duplicate.
+        keys.append(("advert", title, company, location))
+    return keys
+
+
+def _dedupe_jobs(jobs):
+    """Each advert once, in feed order, keeping the richest/local copy."""
+    unique, seen = [], {}
+    for job in jobs or []:
+        keys = _job_identity_keys(job)
+        match = next((seen[k] for k in keys if k in seen), None)
+        if match is None:
+            kept = dict(job)
+            unique.append(kept)
+            for key in keys:
+                seen[key] = kept
+            continue
+        # Merge anything the kept copy lacks; prefer a local listing and the
+        # longer description so de-duplication never loses information.
+        for field, value in job.items():
+            if value and not match.get(field):
+                match[field] = value
+        if len(job.get("description") or "") > len(match.get("description") or ""):
+            match["description"] = job["description"]
+        if job.get("fit") == "local" and match.get("fit") != "local":
+            match.update({k: job[k] for k in ("fit", "location", "remote", "url")
+                          if job.get(k)})
+        for key in keys:
+            seen.setdefault(key, match)
+    return unique
+
+
+def _apply_tracking_response(state, job, requested_status, resp):
+    """Update session tracking from an /applications response; return flash text.
+
+    The API is authoritative: it transitions Saved -> Applied and refuses to
+    downgrade Applied/Interview back to Saved, returning the real status.
+    """
+    resp = resp or {}
+    existing_status = state.setdefault("job_tracking_state", {}).get(job["id"])
+    status = resp.get("status") or existing_status or requested_status
+    state["job_tracking_state"][job["id"]] = status
+    if resp.get("application_id"):
+        state.setdefault("job_tracking_application_ids", {})[job["id"]] = resp["application_id"]
+    title = f"{job['title']} at {job['company']}"
+    if resp.get("updated") and status == "Applied":
+        return f"✅ Applied: {title} — moved from Saved in My Applications."
+    if resp.get("message") == "Already tracked":
+        if requested_status == "Saved" and status != "Saved":
+            return (f"ℹ️ Already in My Applications as {status}: {title} "
+                    f"(not downgraded to Saved).")
+        return f"ℹ️ Already in My Applications as {status}: {title}."
+    return f"✅ {status}: {title} — see My Applications."
+
+
 def _registration_attempt_key(name, email, phone, password):
     return _hash_text(name.strip().lower(), email.strip().lower(), phone.strip(), password)
+
+
+# A double-submit (Enter in the password field, then a click on Register in
+# the still-visible old form) is delivered seconds later, sometimes after
+# auto-login and even after a logout. Remember the completed registration
+# briefly in this browser session so the repeat is ignored. The window is
+# short so a genuinely new attempt later still reaches the API and gets the
+# clean "already exists, log in instead" message.
+REGISTRATION_GUARD_SECONDS = 600
+
+
+def _remember_completed_registration(state, name, email, phone, password, now=None):
+    state["registration_guard"] = {
+        "attempt_key": _registration_attempt_key(name, email, phone, password),
+        "email_key": _hash_text(email.strip().lower()),
+        "completed_at": time.time() if now is None else now,
+    }
+    # Kept for backward compatibility with the earlier guard.
+    state["registration_completed_key"] = state["registration_guard"]["attempt_key"]
+
+
+def _registration_guard_message(state, name, email, phone, password, now=None):
+    """Message if this submit repeats a just-completed registration, else None."""
+    guard = state.get("registration_guard") or {}
+    if not guard:
+        return None
+    completed_at = guard.get("completed_at") or 0
+    if (time.time() if now is None else now) - completed_at > REGISTRATION_GUARD_SECONDS:
+        state.pop("registration_guard", None)
+        state.pop("registration_completed_key", None)
+        return None
+    attempt_key = _registration_attempt_key(name, email, phone, password)
+    email_key = _hash_text(email.strip().lower())
+    if guard.get("attempt_key") == attempt_key or guard.get("email_key") == email_key:
+        if state.get("token"):
+            return "✅ You are already signed in."
+        return ("This registration was already submitted in this browser session. "
+                "Log in with the email and password you chose.")
+    return None
 
 
 PROFILE_ROLE_OPTIONS = ["ML Engineer", "AI Engineer", "Data Scientist", "Data Analyst",
@@ -279,6 +401,55 @@ def forgot_password_box():
             st.rerun()
 
 
+def _register_account():
+    """Register form callback.
+
+    Running this as the form-submit callback (instead of handling the click
+    after rendering half the page and then calling ``st.rerun()``) means the
+    account is created before the next render, so the authenticated page is
+    rendered exactly once. A queued second submission (Enter + click) runs
+    this again with the token/guard already set and is ignored.
+    """
+    name = (st.session_state.get("reg_name") or "").strip()
+    reg_email = (st.session_state.get("reg_email") or "").strip()
+    phone = (st.session_state.get("reg_phone") or "").strip()
+    reg_password = st.session_state.get("reg_password") or ""
+
+    if st.session_state.get("token"):
+        _set_flash("✅ You are already signed in.", "info")
+        return
+    guard_message = _registration_guard_message(
+        st.session_state, name, reg_email, phone, reg_password)
+    if guard_message:
+        _set_flash(guard_message, "info")
+        return
+    if not name or not reg_email or not reg_password:
+        _set_flash("Please fill in name, email and password.", "warning")
+        return
+    if not _is_valid_email(reg_email):
+        _set_flash("Enter a valid email address.", "warning")
+        return
+    if len(reg_password) < 8:
+        _set_flash("Password needs at least 8 characters.", "warning")
+        return
+
+    success, response = api_call("POST", "/auth/register", {
+        "name": name, "email": reg_email, "password": reg_password, "phone": phone})
+    if success:
+        _remember_completed_registration(
+            st.session_state, name, reg_email, phone, reg_password)
+        st.session_state.token = response.get("access_token")
+        st.session_state.user_id = response.get("user_id")
+        st.session_state.user_name = response.get("name")
+        _set_flash("✅ Account created successfully!")
+    elif "already exists" in str(response).lower():
+        _set_flash("An account with this email already exists. Log in instead, "
+                   "or use Forgot password if you do not remember your password.",
+                   "warning")
+    else:
+        _set_flash(f"❌ Registration failed: {response}", "error")
+
+
 def login_page():
     """Login page"""
     st.title("🎯 HireSense AI")
@@ -337,43 +508,11 @@ def login_page():
                                              placeholder="At least 8 characters", key="reg_password")
                 st.caption("Demo mode: accounts are kept in memory and reset when the free server restarts. "
                            "The CV matcher needs no account.")
-                register_clicked = st.form_submit_button("✍️ Register", use_container_width=True)
-            if register_clicked:
-                name, reg_email, phone = name.strip(), reg_email.strip(), phone.strip()
-                attempt_key = _registration_attempt_key(name, reg_email, phone, reg_password)
-                if st.session_state.get("token"):
-                    # Enter + click can queue a second form submission after the
-                    # first has already created the account and signed in.
-                    _set_flash("✅ You are already signed in.")
-                    st.rerun()
-                elif st.session_state.get("registration_completed_key") == attempt_key:
-                    st.info("This registration was already submitted. Log in with the email and password you chose.")
-                elif name and _is_valid_email(reg_email) and len(reg_password) >= 8:
-                    with st.spinner("Creating your account… (up to a minute if the server was asleep)"):
-                        success, response = api_call("POST", "/auth/register", {
-                            "name": name,
-                            "email": reg_email,
-                            "password": reg_password,
-                            "phone": phone
-                        })
-                    if success:
-                        st.session_state.registration_completed_key = attempt_key
-                        st.session_state.token = response.get('access_token')
-                        st.session_state.user_id = response.get('user_id')
-                        st.session_state.user_name = response.get('name')
-                        _set_flash("✅ Account created successfully!")
-                        st.rerun()
-                    elif "already exists" in str(response).lower():
-                        st.session_state.registration_completed_key = attempt_key
-                        st.warning("An account with this email already exists. Log in instead, or use Forgot password if you do not remember your password.")
-                    else:
-                        st.error(f"❌ Registration failed: {response}")
-                elif reg_email and not _is_valid_email(reg_email):
-                    st.warning("Enter a valid email address.")
-                elif len(reg_password) < 8:
-                    st.warning("Password needs at least 8 characters.")
-                else:
-                    st.warning("Please fill in name, email and password.")
+                # Callback (not post-render handling + st.rerun): a queued
+                # Enter-plus-click second submission is checked against the
+                # token/guard set by the first, before anything re-renders.
+                st.form_submit_button("✍️ Register", use_container_width=True,
+                                      on_click=_register_account)
 
 # ============= DASHBOARD PAGES =============
 def dashboard_page():
@@ -601,22 +740,36 @@ def resumes_page():
 
 
 def track_job(job, status, score=None):
+    """Save/Applied button callback.
+
+    Callbacks run before the page re-renders, so the whole job list is drawn
+    exactly once with the new tracking state. Handling the click inline and
+    calling st.rerun() halfway through the list left the previous render's
+    cards on screen next to the new partial render (duplicate job cards).
+    """
+    _mark_job_expanded(job["id"])
     ok, resp = api_call("POST", "/applications", {
         "jobId": job["id"], "jobTitle": job["title"], "company": job["company"],
         "matchScore": score, "url": job.get("url", ""), "location": job.get("location", ""),
         "source": job.get("source", ""), "status": status,
     })
     if ok:
-        tracked = st.session_state.setdefault("job_tracking_state", {})
-        # Do not downgrade an Applied job back to Saved in the UI.
-        if tracked.get(job["id"]) != "Applied" or status == "Applied":
-            tracked[job["id"]] = status
-        already = resp.get("message") == "Already tracked"
-        _set_flash(("ℹ️ Already in My Applications" if already else
-                    f"✅ {status}: {job['title']} at {job['company']} — see My Applications."))
-        st.rerun()
+        _set_flash(_apply_tracking_response(st.session_state, job, status, resp))
     else:
-        st.error(f"Could not save: {resp}")
+        _set_flash(f"Could not save: {resp}", "error")
+
+
+def match_job(job, cv_text):
+    """Match-my-CV button callback (see track_job for why this is a callback)."""
+    _mark_job_expanded(job["id"])
+    ok, result = api_call("POST", "/match", {
+        "resume_text": cv_text,
+        "job_description": _clean_job_description(job.get("description", ""))[:30000]})
+    if ok:
+        st.session_state.setdefault("job_scores", {})[job["id"]] = result
+        _mark_job_expanded(job["id"])
+    else:
+        _set_flash(f"Matching failed: {result}", "error")
 
 
 def jobs_page():
@@ -680,10 +833,12 @@ def jobs_page():
     if stale_search:
         st.warning("Search inputs changed. The jobs below are from the previous search — "
                    "click Search again to refresh them. Match buttons are disabled until then.")
-    jobs = result.get("jobs", [])
+    # Same advert can arrive from two feeds (or in both sections); render once.
+    jobs = _dedupe_jobs(result.get("jobs", []))
     failed = [n for n, v in result.get("sources", {}).items() if not v.get("ok")]
     st.success(f"{len(jobs)} jobs found")
-    fits = result.get("fit_counts", {})
+    fits = {fit: sum(j.get("fit") == fit for j in jobs)
+            for fit in ("local", "remote_country", "remote_worldwide")}
     where = result.get("searched_for", "")
     if where:
         st.markdown(f"📍 **{fits.get('local', 0)}** in {where} · 🌐 **{fits.get('remote_country', 0) + fits.get('remote_worldwide', 0)}** remote")
@@ -700,13 +855,24 @@ def jobs_page():
     scores = {} if stale_search else st.session_state.setdefault("job_scores", {})
     cv_text = "" if stale_search else st.session_state.get("jobs_cv_text", "")
     onsite = [j for j in jobs if j.get("fit") == "local" or (j.get("fit") == "any" and not j.get("remote"))]
-    remote = [j for j in jobs if j not in onsite]
+    onsite_objects = {id(j) for j in onsite}
+    remote = [j for j in jobs if id(j) not in onsite_objects]
     remote.sort(key=lambda j: 0 if j.get("fit") == "remote_country" else 1)  # open to the country first
+
+    # Belt and braces: a job id is rendered at most once across both sections,
+    # so widget keys (applied_/save_/match_/jd_<id>) stay unique and stable.
+    rendered_job_ids = set()
+
+    def render_once(job):
+        if job["id"] in rendered_job_ids:
+            return
+        rendered_job_ids.add(job["id"])
+        render_job(job, scores, cv_text)
 
     st.subheader(f"📍 Jobs in {where} ({len(onsite)})" if where else f"📍 On-site jobs ({len(onsite)})")
     if onsite:
         for job in onsite:
-            render_job(job, scores, cv_text)
+            render_once(job)
     else:
         st.caption(f"No on-site jobs{' in ' + where if where else ''} from the built-in feeds for this search. "
                    "Use the job-site buttons above for local listings.")
@@ -716,7 +882,7 @@ def jobs_page():
         st.subheader(f"🌐 Remote jobs ({len(remote)})")
         st.caption("Work from anywhere they allow: 🌍 open to your chosen country or region, 🌐 open worldwide.")
         for job in remote:
-            render_job(job, scores, cv_text)
+            render_once(job)
 
 
 def render_job(job, scores, cv_text):
@@ -743,29 +909,20 @@ def render_job(job, scores, cv_text):
         tracked_status = st.session_state.get("job_tracking_state", {}).get(jid)
         if tracked_status:
             st.caption(f"Tracking status: {tracked_status}")
-        if b2.button("✅ Applied" if tracked_status == "Applied" else "✅ Mark as applied",
-                     key=f"applied_{jid}", use_container_width=True,
-                     disabled=tracked_status == "Applied"):
-            _mark_job_expanded(jid)
-            track_job(job, "Applied", score)
-        if b3.button("⭐ Saved" if tracked_status in {"Saved", "Applied"} else "⭐ Save for later",
-                     key=f"save_{jid}", use_container_width=True,
-                     disabled=tracked_status in {"Saved", "Applied"}):
-            _mark_job_expanded(jid)
-            track_job(job, "Saved", score)
-        if b4.button("🧠 Match my CV", key=f"match_{jid}", use_container_width=True,
-                     disabled=not cv_text):
-            _mark_job_expanded(jid)
-            with st.spinner("Matching…"):
-                ok, m = api_call("POST", "/match", {"resume_text": cv_text,
-                                                    "job_description": _clean_job_description(
-                                                        job.get("description", ""))[:30000]})
-            if ok:
-                scores[jid] = m
-                _mark_job_expanded(jid)
-                st.rerun()
-            else:
-                st.error(f"Matching failed: {m}")
+        # on_click callbacks: the action completes before the list re-renders
+        # once, instead of st.rerun() mid-list leaving duplicate stale cards.
+        # Mark as applied stays enabled from Saved so Saved -> Applied works;
+        # Save is disabled once Saved/Applied so it cannot downgrade.
+        b2.button("✅ Applied" if tracked_status == "Applied" else "✅ Mark as applied",
+                  key=f"applied_{jid}", use_container_width=True,
+                  disabled=tracked_status == "Applied",
+                  on_click=track_job, args=(job, "Applied", score))
+        b3.button("⭐ Saved" if tracked_status in {"Saved", "Applied"} else "⭐ Save for later",
+                  key=f"save_{jid}", use_container_width=True,
+                  disabled=tracked_status in {"Saved", "Applied"},
+                  on_click=track_job, args=(job, "Saved", score))
+        b4.button("🧠 Match my CV", key=f"match_{jid}", use_container_width=True,
+                  disabled=not cv_text, on_click=match_job, args=(job, cv_text))
 
         if jid in scores:
             m = scores[jid]
@@ -1382,7 +1539,9 @@ def main():
             
             if selected == "Logout":
                 _set_flash("✅ Logged out successfully!")
-                _clear_session_state(st.session_state)
+                # Keep the short-lived registration guard so a queued
+                # double-submit delivered after logout is still ignored.
+                _clear_session_state(st.session_state, preserve_registration=True)
                 st.rerun()
         
         # Main content
