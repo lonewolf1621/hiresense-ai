@@ -692,17 +692,48 @@ async def get_job(job_id: str, current_user: dict = Depends(get_current_user)):
 # ============= APPLICATION ROUTES =============
 @app.post("/api/applications")
 async def apply_job(application: JobApplication, current_user: dict = Depends(get_current_user)):
-    """Track a job you applied to (or saved). Applying itself happens on the job's own site."""
+    """Track a job you applied to (or saved). Applying itself happens on the job's own site.
+
+    Re-tracking the same job is idempotent, with one transition: a job that
+    was only Saved moves to Applied when the user later clicks
+    "Mark as applied". It never downgrades (Save after Applied/Interview
+    leaves the existing status untouched).
+    """
     uid = current_user["user_id"]
     aid = str(uuid.uuid4())
     record = application.model_dump()
     record.update({"id": aid,
                    "appliedDate": datetime.utcnow().strftime("%Y-%m-%d")})
+
+    def _already(existing):
+        previous = existing.get("status") or "Applied"
+        return previous, {
+            "message": "Already tracked",
+            "application_id": existing.get("id"),
+            "status": previous,
+            "previous_status": previous,
+            "updated": False,
+        }
+
+    def _transition_updates():
+        updates = {"appliedDate": record["appliedDate"]}
+        if record.get("matchScore") is not None:
+            updates["matchScore"] = record["matchScore"]
+        return updates
+
     if FIREBASE_AVAILABLE:
-        existing = await run_in_threadpool(FirestoreService.get_user_applications, uid)
-        for old in existing or []:
-            if old.get("jobId") == record["jobId"]:
-                return {"message": "Already tracked", "application_id": old.get("id")}
+        existing_apps = await run_in_threadpool(FirestoreService.get_user_applications, uid)
+        for existing in existing_apps or []:
+            if existing.get("jobId") == record["jobId"]:
+                previous, payload = _already(existing)
+                if previous == "Saved" and record.get("status") == "Applied":
+                    if not await run_in_threadpool(
+                            FirestoreService.update_application_status,
+                            uid, existing.get("id"), "Applied", _transition_updates()):
+                        raise HTTPException(status_code=404, detail="Application not found")
+                    payload.update({"message": "Updated to Applied", "status": "Applied",
+                                    "updated": True})
+                return payload
         if not await run_in_threadpool(FirestoreService.save_job_application, uid, aid, record):
             raise HTTPException(status_code=500, detail="Save failed")
     else:
@@ -710,9 +741,15 @@ async def apply_job(application: JobApplication, current_user: dict = Depends(ge
             apps = _DEMO_APPS.setdefault(uid, {})
             for existing in apps.values():
                 if existing["jobId"] == record["jobId"]:
-                    return {"message": "Already tracked", "application_id": existing["id"]}
+                    previous, payload = _already(existing)
+                    if previous == "Saved" and record.get("status") == "Applied":
+                        existing.update({"status": "Applied", **_transition_updates()})
+                        payload.update({"message": "Updated to Applied",
+                                        "status": "Applied", "updated": True})
+                    return payload
             apps[aid] = record
-    return {"message": "Application saved", "application_id": aid}
+    return {"message": "Application saved", "application_id": aid,
+            "status": record.get("status"), "previous_status": None, "updated": False}
 
 
 @app.get("/api/applications")

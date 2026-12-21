@@ -384,3 +384,188 @@ def test_streamlit_login_invalid_email_is_specific(monkeypatch):
     next(b for b in at.button if b.label == "🔓 Login").click().run(timeout=30)
     assert not at.exception
     assert "Enter a valid email address." in [w.value for w in at.warning]
+
+
+def test_registration_guard_survives_logout_but_expires_and_clears_on_reset():
+    import streamlit_app
+
+    state = {"visitor_id": "v", "token": "tok", "user_id": "u", "user_name": "Dummy"}
+    streamlit_app._remember_completed_registration(
+        state, "Dummy", "dummy@example.com", "123", "password-1", now=1000.0)
+    # While signed in, a queued second submission is ignored as already signed in.
+    msg = streamlit_app._registration_guard_message(
+        state, "Dummy", "dummy@example.com", "123", "password-1", now=1005.0)
+    assert msg == "✅ You are already signed in."
+
+    # Explicit logout preserves the guard: a stale Enter-plus-click submit
+    # delivered after logout must not reach the API as a duplicate.
+    streamlit_app._clear_session_state(state, preserve_registration=True)
+    assert state["token"] is None and "registration_guard" in state
+    msg = streamlit_app._registration_guard_message(
+        state, "Dummy", "DUMMY@example.com", "123", "password-1", now=1010.0)
+    assert "already submitted" in msg
+    # A different email is a genuine new registration, not guarded.
+    assert streamlit_app._registration_guard_message(
+        state, "Other", "other@example.com", "", "password-2", now=1010.0) is None
+    # After the guard window, the same attempt reaches the API again and gets
+    # the clean duplicate message there.
+    assert streamlit_app._registration_guard_message(
+        state, "Dummy", "dummy@example.com", "123", "password-1",
+        now=1000.0 + streamlit_app.REGISTRATION_GUARD_SECONDS + 1) is None
+    assert "registration_guard" not in state
+
+    # Expired-token/demo-reset clearing must not preserve the guard, because
+    # the account may have been reset and re-registering must be allowed.
+    state2 = {"visitor_id": "v", "token": "tok"}
+    streamlit_app._remember_completed_registration(
+        state2, "Dummy", "dummy@example.com", "", "password-1", now=1000.0)
+    streamlit_app._clear_session_state(state2)
+    assert "registration_guard" not in state2
+    assert streamlit_app._registration_guard_message(
+        state2, "Dummy", "dummy@example.com", "", "password-1", now=1005.0) is None
+
+
+def test_dedupe_jobs_renders_each_advert_once():
+    import streamlit_app
+
+    jobs = [
+        {"id": "a1", "title": "Data Analyst", "company": "Acme", "location": "London",
+         "url": "https://example.com/jobs/1", "fit": "remote_worldwide",
+         "description": "short", "salary": ""},
+        # Same advert from another feed: different id/url, identical header,
+        # local fit and richer fields.
+        {"id": "b2", "title": "Data Analyst", "company": "Acme", "location": "London",
+         "url": "https://other.example/apply", "fit": "local",
+         "description": "a much longer description", "salary": "£50k"},
+        # Exact duplicate id.
+        {"id": "a1", "title": "Data Analyst", "company": "Acme", "location": "London",
+         "url": "https://example.com/jobs/1", "fit": "local", "description": "short"},
+        {"id": "c3", "title": "ML Engineer", "company": "Beta", "location": "Remote",
+         "url": "https://example.com/jobs/2", "fit": "remote_worldwide",
+         "description": "python"},
+    ]
+    unique = streamlit_app._dedupe_jobs(jobs)
+    assert [j["id"] for j in unique] == ["a1", "c3"]
+    assert unique[0]["fit"] == "local"                 # local copy preferred
+    assert unique[0]["salary"] == "£50k"               # richer fields merged
+    assert unique[0]["description"] == "a much longer description"
+    assert streamlit_app._dedupe_jobs([]) == []
+
+
+def test_tracking_response_saved_to_applied_and_no_downgrade():
+    import streamlit_app
+
+    job = {"id": "job-1", "title": "Data Analyst", "company": "Acme"}
+    state = {}
+    flash = streamlit_app._apply_tracking_response(
+        state, job, "Saved",
+        {"message": "Application saved", "application_id": "app-1",
+         "status": "Saved", "updated": False})
+    assert state["job_tracking_state"]["job-1"] == "Saved"
+    assert state["job_tracking_application_ids"]["job-1"] == "app-1"
+    assert flash.startswith("✅ Saved:")
+
+    flash = streamlit_app._apply_tracking_response(
+        state, job, "Applied",
+        {"message": "Updated to Applied", "application_id": "app-1",
+         "status": "Applied", "previous_status": "Saved", "updated": True})
+    assert state["job_tracking_state"]["job-1"] == "Applied"
+    assert "moved from Saved" in flash
+
+    flash = streamlit_app._apply_tracking_response(
+        state, job, "Saved",
+        {"message": "Already tracked", "application_id": "app-1",
+         "status": "Applied", "updated": False})
+    assert state["job_tracking_state"]["job-1"] == "Applied"
+    assert "not downgraded" in flash
+
+
+def test_streamlit_register_double_submit_calls_api_once(monkeypatch):
+    import requests
+    from streamlit.testing.v1 import AppTest
+
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+            self.text = ""
+
+        def json(self):
+            return self._payload
+
+    monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResponse({}))
+
+    def fake_request(method, url, json=None, headers=None, timeout=None):
+        calls.append((method, url))
+        if url.endswith("/auth/register"):
+            return FakeResponse({"access_token": "tok", "user_id": "u1", "name": "Dummy"})
+        if url.endswith("/applications"):
+            return FakeResponse({"applications": [], "statuses": ["Saved", "Applied"]})
+        return FakeResponse({})
+
+    monkeypatch.setattr(requests, "request", fake_request)
+    at = AppTest.from_file("streamlit_app.py").run(timeout=30)
+    next(x for x in at.text_input if x.key == "reg_name").set_value("Dummy")
+    next(x for x in at.text_input if x.key == "reg_email").set_value("dummy@example.com")
+    next(x for x in at.text_input if x.key == "reg_password").set_value("password-1")
+    register = next(b for b in at.button if b.label == "✍️ Register")
+    register.click().click().run(timeout=30)  # Enter + click double-submit
+    assert not at.exception
+    assert [c for c in calls if c[1].endswith("/auth/register")] == [
+        ("POST", "http://localhost:8000/api/auth/register")]
+    assert at.session_state["token"] == "tok"
+    assert "registration_guard" in at.session_state
+
+
+def test_streamlit_job_card_save_then_applied_single_card(monkeypatch):
+    import requests
+    from streamlit.testing.v1 import AppTest
+
+    responses = [
+        {"message": "Application saved", "application_id": "app-1",
+         "status": "Saved", "updated": False},
+        {"message": "Updated to Applied", "application_id": "app-1",
+         "status": "Applied", "previous_status": "Saved", "updated": True},
+    ]
+    calls = []
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_request(method, url, json=None, headers=None, timeout=None):
+        calls.append(json)
+        return FakeResponse(responses.pop(0))
+
+    monkeypatch.setattr(requests, "request", fake_request)
+    script = """
+import streamlit_app
+job = {"id": "job-1", "title": "Data Analyst", "company": "Acme",
+       "location": "London", "source": "Adzuna", "url": "https://example.com/j",
+       "description": "Python SQL Power BI role with stakeholder communication."}
+streamlit_app.render_job(job, {}, "Data Analyst CV with Python and SQL experience.")
+"""
+    at = AppTest.from_string(script).run(timeout=30)
+    assert not at.exception
+    assert [b.key for b in at.button].count("applied_job-1") == 1
+
+    next(b for b in at.button if b.label == "⭐ Save for later").click().run(timeout=30)
+    assert not at.exception
+    assert [b.key for b in at.button].count("applied_job-1") == 1  # no duplicate card
+    assert at.session_state["job_tracking_state"]["job-1"] == "Saved"
+    assert at.session_state["job_tracking_application_ids"]["job-1"] == "app-1"
+
+    next(b for b in at.button if b.label == "✅ Mark as applied").click().run(timeout=30)
+    assert not at.exception
+    assert [b.key for b in at.button].count("applied_job-1") == 1
+    assert at.session_state["job_tracking_state"]["job-1"] == "Applied"
+    assert "moved from Saved" in at.session_state["flash_message"][1]
+    assert [c["status"] for c in calls] == ["Saved", "Applied"]

@@ -177,3 +177,40 @@ def test_html_to_text_unescapes_encoded_markup_and_removes_scripts():
 
     double_encoded = "&amp;lt;p&amp;gt;Data &amp;amp;amp; Analytics&amp;lt;/p&amp;gt;"
     assert job_feeds.clean_job_description(double_encoded) == "Data & Analytics"
+
+
+def test_saved_job_transitions_to_applied_and_never_downgrades():
+    h = _token()
+    body = {"jobId": "saved-then-applied", "jobTitle": "Data Analyst",
+            "company": "Acme", "url": "https://example.com/da", "status": "Saved"}
+    saved = client.post("/api/applications", json=body, headers=h)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["status"] == "Saved" and saved.json()["updated"] is False
+    aid = saved.json()["application_id"]
+
+    # Re-saving is idempotent.
+    again = client.post("/api/applications", json=body, headers=h).json()
+    assert again["message"] == "Already tracked" and again["status"] == "Saved"
+    assert again["application_id"] == aid and again["updated"] is False
+
+    # Mark as applied moves the existing Saved record to Applied.
+    applied = client.post("/api/applications",
+                          json={**body, "status": "Applied", "matchScore": 79},
+                          headers=h).json()
+    assert applied["message"] == "Updated to Applied"
+    assert applied["previous_status"] == "Saved" and applied["status"] == "Applied"
+    assert applied["updated"] is True and applied["application_id"] == aid
+    apps = client.get("/api/applications", headers=h).json()["applications"]
+    assert len(apps) == 1 and apps[0]["status"] == "Applied" and apps[0]["matchScore"] == 79
+
+    # Save after Applied must not downgrade.
+    downgrade = client.post("/api/applications", json=body, headers=h).json()
+    assert downgrade["message"] == "Already tracked" and downgrade["status"] == "Applied"
+    assert client.get("/api/applications", headers=h).json()["applications"][0]["status"] == "Applied"
+
+    # Nor may Save/Mark-as-applied downgrade a later stage.
+    assert client.put(f"/api/applications/{aid}?status=Interview", headers=h).status_code == 200
+    for status in ("Saved", "Applied"):
+        resp = client.post("/api/applications", json={**body, "status": status}, headers=h).json()
+        assert resp["status"] == "Interview" and resp["updated"] is False
+    assert client.get("/api/applications", headers=h).json()["applications"][0]["status"] == "Interview"
