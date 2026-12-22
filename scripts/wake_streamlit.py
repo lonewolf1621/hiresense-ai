@@ -13,6 +13,9 @@ import time
 from playwright.sync_api import sync_playwright
 
 WAKE_TEXT = "get this app back up"
+# Text the app always shows on its first screen, accepted as well as the expected
+# word, so a wording change to the landing tab can't raise a false "down" alarm.
+APP_MARKERS = ("CV ↔ Job Matcher",)
 
 
 def app_text(page):
@@ -44,12 +47,17 @@ def main():
         start = time.time()
         while time.time() - start < 300:
             text = app_text(page)
-            if expect.lower() in text.lower() and WAKE_TEXT not in text.lower():
+            seen = expect.lower() in text.lower() or any(m.lower() in text.lower() for m in APP_MARKERS)
+            if seen and WAKE_TEXT not in text.lower():
                 print(f"OK   app rendered after {time.time() - start:.0f}s (woken={woke})")
                 browser.close()
                 return
             page.wait_for_timeout(10_000)
         page.screenshot(path="streamlit_failure.png", full_page=True)
+        # Print what the page did show, so the cause is readable in the job log
+        # (an error page, the sleep screen, a half-loaded app...).
+        seen = " ".join(app_text(page).split())[:1500]
+        print(f"Visible text at failure ({len(page.frames)} frames): {seen or '(none)'}")
         browser.close()
         raise SystemExit(f"FAIL app did not show '{expect}' within 5 minutes")
 
