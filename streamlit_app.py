@@ -457,8 +457,7 @@ def _register_account():
 
 def login_page():
     """Login page"""
-    st.title("🎯 HireSense AI")
-    st.markdown("### Smart Resume & Job Matching Platform")
+    st.subheader("Log in or create a demo account")
     
     with st.container():
         col1, col2 = st.columns([1, 1])
@@ -1574,6 +1573,10 @@ def main():
     _show_flash()
 
     if not st.session_state.token:
+        # Product name above the tabs, so it's visible whichever tab is open (the uptime
+        # check also looks for "HireSense" in the visible page).
+        st.markdown("## 🎯 HireSense AI")
+        st.caption("Smart resume & job matching: score a CV against a job, rank several CVs, track applications.")
         # Matcher first: it needs no account, and it's what visitors come to try.
         match_tab, login_tab, admin_tab = st.tabs(["🧠 Try the matcher (no login)", "🔐 Login / Register", "🛠️ Admin"])
         with login_tab:

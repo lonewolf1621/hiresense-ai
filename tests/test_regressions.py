@@ -244,6 +244,9 @@ def test_streamlit_apptest_sample_clear_and_admin_empty_warning(monkeypatch):
     monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResponse())
     at = AppTest.from_file("streamlit_app.py").run(timeout=30)
     assert not at.exception
+    # The name sits above the tabs (always visible); the uptime check waits for "HireSense"
+    assert any("HireSense AI" in m.value for m in at.main.markdown)
+    assert at.tabs[0].label.startswith("🧠")
     assert {"🔓 Login", "✍️ Register", "Try sample CV + job",
             "Clear CV, job and result", "Unlock"} <= {b.label for b in at.button}
 
