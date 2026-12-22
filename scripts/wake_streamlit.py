@@ -13,6 +13,9 @@ import time
 from playwright.sync_api import sync_playwright
 
 WAKE_TEXT = "get this app back up"
+# Text the app always shows on its first screen, accepted as well as the expected
+# word, so a wording change to the landing tab can't raise a false "down" alarm.
+APP_MARKERS = ("CV ↔ Job Matcher",)
 
 
 def app_text(page):
@@ -44,7 +47,8 @@ def main():
         start = time.time()
         while time.time() - start < 300:
             text = app_text(page)
-            if expect.lower() in text.lower() and WAKE_TEXT not in text.lower():
+            seen = expect.lower() in text.lower() or any(m.lower() in text.lower() for m in APP_MARKERS)
+            if seen and WAKE_TEXT not in text.lower():
                 print(f"OK   app rendered after {time.time() - start:.0f}s (woken={woke})")
                 browser.close()
                 return
