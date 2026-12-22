@@ -50,6 +50,10 @@ def main():
                 return
             page.wait_for_timeout(10_000)
         page.screenshot(path="streamlit_failure.png", full_page=True)
+        # Print what the page did show, so the cause is readable in the job log
+        # (an error page, the sleep screen, a half-loaded app...).
+        seen = " ".join(app_text(page).split())[:1500]
+        print(f"Visible text at failure ({len(page.frames)} frames): {seen or '(none)'}")
         browser.close()
         raise SystemExit(f"FAIL app did not show '{expect}' within 5 minutes")
 
