@@ -156,4 +156,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # TEMPORARY (experiment branch only): run the embedding-model comparison through
+    # the existing feature-experiment workflow.
+    from benchmarks.model_experiment import main as model_main
+    model_main()
