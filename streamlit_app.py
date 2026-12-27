@@ -359,7 +359,7 @@ def forgot_password_box():
         if not st.session_state.get("reset_email"):
             with st.form("reset_request"):
                 email = st.text_input("Your account email", placeholder="your@email.com")
-                if st.form_submit_button("Email me a reset code", use_container_width=True):
+                if st.form_submit_button("Email me a reset code", width="stretch"):
                     email = email.strip()
                     if not email:
                         st.warning("Enter the email you registered with.")
@@ -382,7 +382,7 @@ def forgot_password_box():
             code = st.text_input("6-digit code", max_chars=6)
             new_pw = st.text_input("New password", type="password", placeholder="At least 8 characters")
             new_pw2 = st.text_input("Repeat new password", type="password")
-            if st.form_submit_button("Set new password", use_container_width=True):
+            if st.form_submit_button("Set new password", width="stretch"):
                 if len(code.strip()) != 6 or not code.strip().isdigit():
                     st.warning("The code is 6 digits.")
                 elif len(new_pw) < 8:
@@ -398,10 +398,10 @@ def forgot_password_box():
                     else:
                         st.error(resp)
         a, b = st.columns(2)
-        if a.button("Send a new code", use_container_width=True, key="reset_resend"):
+        if a.button("Send a new code", width="stretch", key="reset_resend"):
             ok, resp = api_call("POST", "/auth/password-reset/request", {"email": st.session_state.reset_email})
             st.success("New code sent if the account exists.") if ok else st.error(resp)
-        if b.button("Use a different email", use_container_width=True, key="reset_back"):
+        if b.button("Use a different email", width="stretch", key="reset_back"):
             st.session_state.reset_email = None
             st.rerun()
 
@@ -470,7 +470,7 @@ def login_page():
                 email = st.text_input("Email", placeholder="your@email.com", key="login_email")
                 password = st.text_input("Password", type="password", placeholder="Enter password",
                                          key="login_password")
-                login_clicked = st.form_submit_button("🔓 Login", use_container_width=True)
+                login_clicked = st.form_submit_button("🔓 Login", width="stretch")
             if login_clicked:
                 email = email.strip()
                 if email and not _is_valid_email(email):
@@ -515,7 +515,7 @@ def login_page():
                 # Callback (not post-render handling + st.rerun): a queued
                 # Enter-plus-click second submission is checked against the
                 # token/guard set by the first, before anything re-renders.
-                st.form_submit_button("✍️ Register", use_container_width=True,
+                st.form_submit_button("✍️ Register", width="stretch",
                                       on_click=_register_account)
 
 # ============= DASHBOARD PAGES =============
@@ -540,7 +540,7 @@ def dashboard_page():
     if apps:
         df = pd.DataFrame(apps[:8])
         cols = [c for c in ["jobTitle", "company", "status", "matchScore", "appliedDate"] if c in df]
-        st.dataframe(df[cols], use_container_width=True, hide_index=True)
+        st.dataframe(df[cols], width="stretch", hide_index=True)
     else:
         st.info("No applications yet. Start in 💼 Find Jobs.")
     st.caption("Demo mode: accounts and applications are kept in memory and reset when the free server restarts.")
@@ -603,7 +603,7 @@ def profile_page():
                 default=profile.get('targetCompanies', [])
             )
         
-        if st.button("💾 Save Profile", use_container_width=True):
+        if st.button("💾 Save Profile", width="stretch"):
             if not name.strip():
                 st.warning("Name is required.")
                 return
@@ -638,7 +638,7 @@ def resumes_page():
     with col1:
         st.subheader("Upload New Resume")
     with col2:
-        if st.button("🔄 Refresh", use_container_width=True, key="resumes_refresh"):
+        if st.button("🔄 Refresh", width="stretch", key="resumes_refresh"):
             st.rerun()
 
     uploaded_file = st.file_uploader("Choose a PDF, DOCX or TXT file", type=["pdf", "docx", "txt"],
@@ -651,7 +651,7 @@ def resumes_page():
                                 placeholder="e.g., ML_Engineer_Resume", key="resume_upload_name")
     is_primary = st.checkbox("Set as Primary Resume", key="resume_upload_primary")
 
-    if st.button("📤 Upload Resume", use_container_width=True, key="resume_upload_btn"):
+    if st.button("📤 Upload Resume", width="stretch", key="resume_upload_btn"):
         if not uploaded_file:
             st.warning("Choose a resume file first.")
         elif not resume_name.strip():
@@ -703,17 +703,17 @@ def resumes_page():
             st.caption(f"{resume.get('filename') or ''} · {size_kb:.0f} KB · "
                        f"Uploaded: {resume.get('uploadedDate') or 'N/A'}")
         with col2:
-            if st.button("👁️ View", key=f"view_{rid}", use_container_width=True):
+            if st.button("👁️ View", key=f"view_{rid}", width="stretch"):
                 st.session_state.view_resume_id = rid
         with col3:
-            if st.button("🗑️ Delete", key=f"del_{rid}", use_container_width=True):
+            if st.button("🗑️ Delete", key=f"del_{rid}", width="stretch"):
                 st.session_state.confirm_delete_resume_id = rid
                 st.rerun()
         if st.session_state.get("confirm_delete_resume_id") == rid:
             st.warning(f"Delete resume “{resume.get('name')}”? This cannot be undone in demo mode.")
             confirm_col, cancel_col = st.columns(2)
             if confirm_col.button("Confirm delete resume", key=f"confirm_del_resume_{rid}",
-                                  use_container_width=True):
+                                  width="stretch"):
                 ok, resp = api_call("DELETE", f"/resumes/{rid}")
                 st.session_state.pop("confirm_delete_resume_id", None)
                 if ok:
@@ -723,7 +723,7 @@ def resumes_page():
                 else:
                     _set_flash(f"Delete failed: {resp}", "error")
                 st.rerun()
-            if cancel_col.button("Cancel", key=f"cancel_del_resume_{rid}", use_container_width=True):
+            if cancel_col.button("Cancel", key=f"cancel_del_resume_{rid}", width="stretch"):
                 st.session_state.pop("confirm_delete_resume_id", None)
                 st.rerun()
         if st.session_state.get("view_resume_id") == rid:
@@ -812,7 +812,7 @@ def jobs_page():
         if st.session_state.get("jobs_cv_text"):
             st.caption(f"CV loaded ({len(st.session_state.jobs_cv_text)} characters).")
 
-    if st.button("🔍 Search", type="primary", use_container_width=True, key="job_search_btn"):
+    if st.button("🔍 Search", type="primary", width="stretch", key="job_search_btn"):
         if len(keyword.strip()) < 2:
             st.warning("Enter a job title or skill")
             return
@@ -852,7 +852,7 @@ def jobs_page():
     if other:
         st.markdown("**Search the same role on other job sites:**")
         for col, site in zip(st.columns(len(other)), other):
-            col.link_button(site["name"], site["url"], use_container_width=True)
+            col.link_button(site["name"], site["url"], width="stretch")
     if not jobs:
         st.info('No matches. Try a broader title, or set Location to "Remote" or leave it empty.')
 
@@ -908,7 +908,7 @@ def render_job(job, scores, cv_text):
 
         b1, b2, b3, b4 = st.columns(4)
         if job.get("url"):
-            b1.link_button("🔗 Apply on site", job["url"], use_container_width=True)
+            b1.link_button("🔗 Apply on site", job["url"], width="stretch")
         score = scores.get(jid, {}).get("match_score")
         tracked_status = st.session_state.get("job_tracking_state", {}).get(jid)
         if tracked_status:
@@ -918,14 +918,14 @@ def render_job(job, scores, cv_text):
         # Mark as applied stays enabled from Saved so Saved -> Applied works;
         # Save is disabled once Saved/Applied so it cannot downgrade.
         b2.button("✅ Applied" if tracked_status == "Applied" else "✅ Mark as applied",
-                  key=f"applied_{jid}", use_container_width=True,
+                  key=f"applied_{jid}", width="stretch",
                   disabled=tracked_status == "Applied",
                   on_click=track_job, args=(job, "Applied", score))
         b3.button("⭐ Saved" if tracked_status in {"Saved", "Applied"} else "⭐ Save for later",
-                  key=f"save_{jid}", use_container_width=True,
+                  key=f"save_{jid}", width="stretch",
                   disabled=tracked_status in {"Saved", "Applied"},
                   on_click=track_job, args=(job, "Saved", score))
-        b4.button("🧠 Match my CV", key=f"match_{jid}", use_container_width=True,
+        b4.button("🧠 Match my CV", key=f"match_{jid}", width="stretch",
                   disabled=not cv_text, on_click=match_job, args=(job, cv_text))
 
         if jid in scores:
@@ -990,7 +990,7 @@ def applications_page():
             st.warning(f"Remove “{a.get('jobTitle')}” from My Applications?")
             confirm_col, cancel_col = st.columns(2)
             if confirm_col.button("Confirm remove", key=f"confirm_del_app_{a['id']}",
-                                  use_container_width=True):
+                                  width="stretch"):
                 ok, r = api_call("DELETE", f"/applications/{a['id']}")
                 st.session_state.pop("confirm_delete_application_id", None)
                 if ok:
@@ -998,7 +998,7 @@ def applications_page():
                 else:
                     _set_flash(f"Delete failed: {r}", "error")
                 st.rerun()
-            if cancel_col.button("Cancel", key=f"cancel_del_app_{a['id']}", use_container_width=True):
+            if cancel_col.button("Cancel", key=f"cancel_del_app_{a['id']}", width="stretch"):
                 st.session_state.pop("confirm_delete_application_id", None)
                 st.rerun()
         st.divider()
@@ -1106,7 +1106,7 @@ def match_page():
         return
 
     sample_col, clear_col = st.columns(2)
-    if sample_col.button("Try sample CV + job", use_container_width=True, key="match_sample_btn"):
+    if sample_col.button("Try sample CV + job", width="stretch", key="match_sample_btn"):
         st.session_state.match_cv_text = SAMPLE_CV
         _set_jd(SAMPLE_JD)
         st.session_state.match_cv_from_file = False
@@ -1114,7 +1114,7 @@ def match_page():
         st.session_state.match_uploader_version = st.session_state.get("match_uploader_version", 0) + 1
         st.session_state.pop("match_result", None)
         st.session_state.pop("match_result_hash", None)
-    if clear_col.button("Clear CV, job and result", use_container_width=True, key="match_clear_btn"):
+    if clear_col.button("Clear CV, job and result", width="stretch", key="match_clear_btn"):
         st.session_state.match_cv_text = ""
         _set_jd("")
         st.session_state.match_cv_from_file = False
@@ -1150,7 +1150,7 @@ def match_page():
         st.caption(f"{len(jd_text.strip())} characters")
 
     current_hash = _hash_text(cv_text, jd_text)
-    if st.button("🔍 Match", type="primary", use_container_width=True, key="match_btn"):
+    if st.button("🔍 Match", type="primary", width="stretch", key="match_btn"):
         if len(cv_text.strip()) < 50 or len(jd_text.strip()) < 50:
             st.warning("Please provide at least 50 characters for both the CV and the job description.")
             return
@@ -1274,13 +1274,13 @@ def match_report(result):
 def rank_section():
     """Rank 1–10 CVs against one job with /api/match/rank/files."""
     sample_col, clear_col = st.columns(2)
-    if sample_col.button("Try 3 sample CVs + job", use_container_width=True, key="rank_sample_btn"):
+    if sample_col.button("Try 3 sample CVs + job", width="stretch", key="rank_sample_btn"):
         _set_jd(SAMPLE_JD)
         st.session_state.rank_use_samples = True
         st.session_state.rank_uploader_version = st.session_state.get("rank_uploader_version", 0) + 1
         st.session_state.pop("rank_result", None)
         st.session_state.pop("rank_result_hash", None)
-    if clear_col.button("Clear ranking inputs and result", use_container_width=True, key="rank_clear_btn"):
+    if clear_col.button("Clear ranking inputs and result", width="stretch", key="rank_clear_btn"):
         _set_jd("")
         st.session_state.rank_use_samples = False
         st.session_state.rank_uploader_version = st.session_state.get("rank_uploader_version", 0) + 1
@@ -1299,7 +1299,7 @@ def rank_section():
     file_sigs = [_file_signature(f) for f in files] if files else (["samples"] if use_samples else [])
     current_hash = _hash_text(jd_text, json.dumps(file_sigs))
 
-    if st.button("🏆 Rank CVs", type="primary", use_container_width=True, key="rank_btn"):
+    if st.button("🏆 Rank CVs", type="primary", width="stretch", key="rank_btn"):
         if (not files and not use_samples) or (files and len(files) > 10):
             st.warning("Upload between 1 and 10 CVs, or click Try 3 sample CVs + job.")
             return
@@ -1358,7 +1358,7 @@ def rank_section():
     table = pd.DataFrame([{**row, "Missing skills": _short_skills(row["Missing skills"])} for row in rows])
     csv_table = pd.DataFrame([{**row, "Missing skills": ", ".join(row["Missing skills"])} for row in rows])
     st.dataframe(
-        table, hide_index=True, use_container_width=True,
+        table, hide_index=True, width="stretch",
         height=35 * (len(table) + 1) + 3,
         column_config={
             "Rank": st.column_config.NumberColumn("Rank", width="small", format="%d"),
@@ -1451,7 +1451,7 @@ def usage_section(pd):
     with st.expander("Daily table"):
         table = df.assign(date=df["date"].dt.strftime("%Y-%m-%d")).iloc[::-1]
         st.dataframe(table.rename(columns={"unique_visitors": "visitors", **FEATURE_LABELS}),
-                     hide_index=True, use_container_width=True)
+                     hide_index=True, width="stretch")
 
 
 def admin_page():
@@ -1475,7 +1475,7 @@ def admin_page():
         return
 
     c1, c2 = st.columns([4, 1])
-    if c2.button("Lock admin", use_container_width=True):
+    if c2.button("Lock admin", width="stretch"):
         st.session_state.admin_token = ""
         st.rerun()
     ok, stats = admin_call("GET", "/stats")
@@ -1497,7 +1497,7 @@ def admin_page():
         usage_section(pd)
         with st.expander("Per-endpoint speed and errors (since the last restart)"):
             if stats["endpoints"]:
-                st.dataframe(pd.DataFrame(stats["endpoints"]), hide_index=True, use_container_width=True)
+                st.dataframe(pd.DataFrame(stats["endpoints"]), hide_index=True, width="stretch")
             else:
                 st.info("No requests recorded since the last restart.")
             if stats["events"]:
@@ -1510,15 +1510,15 @@ def admin_page():
         elif not users["users"]:
             st.info("No accounts yet.")
         else:
-            st.dataframe(pd.DataFrame(users["users"]), hide_index=True, use_container_width=True)
+            st.dataframe(pd.DataFrame(users["users"]), hide_index=True, width="stretch")
             email = st.selectbox("Account", [u["email"] for u in users["users"]], key="adm_user")
             a, b, c = st.columns(3)
-            if a.button("Suspend", use_container_width=True):
+            if a.button("Suspend", width="stretch"):
                 st.toast(str(admin_call("POST", f"/users/{email}/suspend")[1])); st.rerun()
-            if b.button("Unsuspend", use_container_width=True):
+            if b.button("Unsuspend", width="stretch"):
                 st.toast(str(admin_call("POST", f"/users/{email}/unsuspend")[1])); st.rerun()
             confirm = c.checkbox("Confirm delete", key="adm_del_ok")
-            if c.button("Delete account", use_container_width=True, disabled=not confirm):
+            if c.button("Delete account", width="stretch", disabled=not confirm):
                 st.toast(str(admin_call("DELETE", f"/users/{email}")[1])); st.rerun()
 
     with tabs[2]:
@@ -1527,7 +1527,7 @@ def admin_page():
         if ok and logs["items"]:
             df = pd.DataFrame(logs["items"])
             df["ts"] = pd.to_datetime(df["ts"], unit="s").dt.strftime("%Y-%m-%d %H:%M:%S")
-            st.dataframe(df, hide_index=True, use_container_width=True)
+            st.dataframe(df, hide_index=True, width="stretch")
         else:
             st.info("Nothing logged since the last restart." if ok else logs)
 
