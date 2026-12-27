@@ -1071,24 +1071,35 @@ def _matcher_privacy_notice():
 
 
 def _set_jd(text: str) -> None:
-    """Replace the job description in both modes (sample / clear buttons)."""
+    """Replace the job description in every mode (sample / clear buttons)."""
     st.session_state._jd_store = text
-    st.session_state._jd_owner = None
+    st.session_state._owner_jd_store = None
+
+
+def _set_cv(text: str) -> None:
+    """Replace the CV text in every mode."""
+    st.session_state._cv_store = text
+    st.session_state._owner_cv_store = None
+
+
+def _shared_area(label: str, height: int, key: str, store: str) -> str:
+    """A text box whose value is shared by the boxes of the other modes.
+
+    Streamlit forgets or resets a widget's value when it isn't drawn, so a box
+    shared between modes used to come back empty. Keep the value in `store` and
+    load it into whichever box is drawn when the mode changes.
+    """
+    owner = f"_owner{store}"
+    if st.session_state.get(owner) != key or key not in st.session_state:
+        st.session_state[key] = st.session_state.get(store, "")
+        st.session_state[owner] = key
+    value = st.text_area(label, height=height, key=key)
+    st.session_state[store] = value
+    return value
 
 
 def _jd_area(label: str, height: int, key: str) -> str:
-    """Job description box; single and rank mode each draw their own, sharing one value.
-
-    Streamlit forgets or resets a widget's value when it isn't drawn, so a box shared
-    between modes used to come back empty. Keep the value in _jd_store and load it into
-    whichever box is drawn when the mode changes.
-    """
-    if st.session_state.get("_jd_owner") != key or key not in st.session_state:
-        st.session_state[key] = st.session_state.get("_jd_store", "")
-        st.session_state._jd_owner = key
-    value = st.text_area(label, height=height, key=key)
-    st.session_state._jd_store = value
-    return value
+    return _shared_area(label, height, key, "_jd_store")
 
 
 def match_page():
@@ -1099,15 +1110,19 @@ def match_page():
                "not how good the match is.")
     _matcher_privacy_notice()
 
-    mode = st.radio("Mode", ["One CV, detailed report", "Rank several CVs for one job"],
+    mode = st.radio("Mode", ["One CV, detailed report", "Rank several CVs for one job",
+                             "Compare one CV against several jobs"],
                     horizontal=True, key="match_mode")
     if mode.startswith("Rank"):
         rank_section()
         return
+    if mode.startswith("Compare"):
+        compare_section()
+        return
 
     sample_col, clear_col = st.columns(2)
     if sample_col.button("Try sample CV + job", width="stretch", key="match_sample_btn"):
-        st.session_state.match_cv_text = SAMPLE_CV
+        _set_cv(SAMPLE_CV)
         _set_jd(SAMPLE_JD)
         st.session_state.match_cv_from_file = False
         st.session_state.match_cv_sig = None
@@ -1115,7 +1130,7 @@ def match_page():
         st.session_state.pop("match_result", None)
         st.session_state.pop("match_result_hash", None)
     if clear_col.button("Clear CV, job and result", width="stretch", key="match_clear_btn"):
-        st.session_state.match_cv_text = ""
+        _set_cv("")
         _set_jd("")
         st.session_state.match_cv_from_file = False
         st.session_state.match_cv_sig = None
@@ -1130,6 +1145,9 @@ def match_page():
         cv_file = st.file_uploader("Upload CV (PDF, DOCX or TXT, max 5 MB)",
                                    type=["pdf", "docx", "txt"], key=uploader_key)
         cv_sig = _file_signature(cv_file)
+        if st.session_state.get("_owner_cv_store") != "match_cv_text":
+            st.session_state.match_cv_text = st.session_state.get("_cv_store", "")
+            st.session_state._owner_cv_store = "match_cv_text"
         if cv_sig != st.session_state.get("match_cv_sig"):
             st.session_state.match_cv_sig = cv_sig
             if cv_file:
@@ -1138,11 +1156,7 @@ def match_page():
             elif st.session_state.get("match_cv_from_file"):
                 st.session_state.match_cv_text = ""
                 st.session_state.match_cv_from_file = False
-        if "match_cv_text" not in st.session_state:
-            # Streamlit drops the box's value while rank mode is shown; bring it back.
-            st.session_state.match_cv_text = st.session_state.get("_cv_store", "")
-        cv_text = st.text_area("…or paste it", height=300, key="match_cv_text")
-        st.session_state._cv_store = cv_text
+        cv_text = _shared_area("…or paste it", 300, "match_cv_text", "_cv_store")
         st.caption(f"{len(cv_text.strip())} characters")
     with col2:
         st.subheader("Job description")
@@ -1174,8 +1188,22 @@ def match_page():
                 detail = resp.text[:300]
             st.error(f"Matching failed ({resp.status_code}): {detail}")
             return
-        st.session_state.match_result = resp.json()
+        new = resp.json()
+        old = st.session_state.get("match_result")
+        jd_hash = _hash_text(jd_text)
+        if old and st.session_state.get("match_result_jd") == jd_hash \
+                and st.session_state.get("match_result_hash") != current_hash:
+            # Same job, edited CV: show what changed since the previous version.
+            st.session_state.match_delta = {
+                "points": _rounded_percent(new["match_score"]) - _rounded_percent(old["match_score"]),
+                "gained": sorted(set(new["matched_skills"]) - set(old["matched_skills"])),
+                "lost": sorted(set(old["matched_skills"]) - set(new["matched_skills"])),
+            }
+        else:
+            st.session_state.pop("match_delta", None)
+        st.session_state.match_result = new
         st.session_state.match_result_hash = current_hash
+        st.session_state.match_result_jd = jd_hash
 
     result = st.session_state.get("match_result")
     if not result:
@@ -1192,12 +1220,24 @@ def match_page():
     if result.get("low_signal"):
         st.warning("Low evidence confidence: too little recognisable skill/CV/job signal, "
                    "so the score is capped and should not be treated as a real fit score.")
+    delta = st.session_state.get("match_delta")
     m1, m2, m3 = st.columns(3)
-    m1.metric("Overall match", f"{overall}%")
+    m1.metric("Overall match", f"{overall}%",
+              delta=f"{delta['points']:+d} pts vs your previous CV" if delta else None)
     m2.metric("Recognised-skill coverage",
               "n/a" if result.get("skill_score") is None else f"{_rounded_percent(result['skill_score'])}%")
     m3.metric("Semantic coverage", f"{_rounded_percent(result['semantic_score'])}%")
     st.progress(overall / 100)
+    if delta:
+        bits = []
+        if delta["gained"]:
+            bits.append("now covers " + ", ".join(delta["gained"]))
+        if delta["lost"]:
+            bits.append("no longer shows " + ", ".join(delta["lost"]))
+        st.info("Compared with your previous CV for this job: " + ("; ".join(bits) if bits else
+                "the same recognised skills; the change comes from how your experience is worded."))
+    else:
+        st.caption("Tip: edit your CV above and click Match again to see the before/after change.")
     st.caption(result.get("skill_coverage_note") or
                "Skill coverage is over recognised skills only, not every requirement in the advert.")
     st.caption("Score guide: 75–100 strong, 55–74 moderate, 35–54 weak, below 35 poor. "
@@ -1228,9 +1268,13 @@ def match_page():
     for tip in result.get("suggestions", []):
         st.write(f"• {tip}")
 
-    st.download_button("⬇️ Download report (Markdown)", data=match_report(result),
+    d1, d2 = st.columns(2)
+    d1.download_button("⬇️ Download report (PDF)", data=match_report_pdf(result),
+                       file_name="hiresense_match_report.pdf", mime="application/pdf",
+                       key="match_report_pdf_dl", width="stretch")
+    d2.download_button("⬇️ Download report (Markdown)", data=match_report(result),
                        file_name="hiresense_match_report.md", mime="text/markdown",
-                       key="match_report_dl")
+                       key="match_report_dl", width="stretch")
     method = result.get("method")
     if method == "embeddings":
         w = result.get("weights") or {}
@@ -1269,6 +1313,165 @@ def match_report(result):
     lines += ["", "## Suggestions"] + [f"- {t}" for t in result.get("suggestions", [])]
     lines += ["", f"_Method: {result.get('method')} · model {result.get('model')}_"]
     return "\n".join(lines)
+
+
+_PDF_CHARS = {"–": "-", "—": "-", "‘": "'", "’": "'", "“": '"', "”": '"', "•": "-",
+              "→": "->", "↔": "<->", "…": "...", "·": "-", "≥": ">=", "≤": "<=", "\u00a0": " "}
+
+
+def _pdf_text(text) -> str:
+    """The built-in PDF fonts are Latin-1 only: swap common symbols, drop the rest."""
+    text = "".join(_PDF_CHARS.get(c, c) for c in str(text))
+    return text.encode("latin-1", "replace").decode("latin-1")
+
+
+def match_report_pdf(result) -> bytes:
+    """A one-to-two page PDF version of the match report."""
+    from fpdf import FPDF
+
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    def heading(text, size=13):
+        pdf.ln(2)
+        pdf.set_font("Helvetica", "B", size)
+        pdf.multi_cell(0, 8, _pdf_text(text), new_x="LMARGIN", new_y="NEXT")
+
+    def para(text, size=10, style=""):
+        pdf.set_font("Helvetica", style, size)
+        pdf.multi_cell(0, 5.5, _pdf_text(text), new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_font("Helvetica", "B", 18)
+    pdf.cell(0, 10, "HireSense AI - match report", new_x="LMARGIN", new_y="NEXT")
+    para(f"Generated {datetime.now().strftime('%d %b %Y %H:%M')} · scores are indicative, not a hiring decision.",
+         9, "I")
+    heading(f"{_rounded_percent(result['match_score'])}% overall · {result.get('score_band', 'Indicative match')}", 15)
+    skill = "n/a" if result.get("skill_score") is None else f"{_rounded_percent(result['skill_score'])}%"
+    para(f"Recognised-skill coverage: {skill}    Semantic coverage: {_rounded_percent(result['semantic_score'])}%    "
+         f"Evidence confidence: {result.get('evidence_confidence', result.get('confidence', '-'))}")
+    para(result.get("skill_coverage_note") or "Coverage is over recognised skills only.", 9, "I")
+
+    heading("Skills")
+    para("Matched: " + (", ".join(result["matched_skills"]) or "-"))
+    para("Missing: " + (", ".join(result["missing_skills"]) or "-"))
+    para("Extra in your CV: " + (", ".join(result["extra_skills"]) or "-"))
+
+    heading("Evidence: requirement -> best supporting CV line")
+    for ev in result.get("evidence", []):
+        para(ev["requirement"], 10, "B")
+        para(f"   {ev.get('cv_evidence') or 'No supporting line found in the CV'}")
+        para(f"   strength: {ev.get('strength', '-')} · similarity {ev['similarity']:.2f}", 8, "I")
+
+    heading("Suggestions")
+    for tip in result.get("suggestions", []):
+        para(f"- {tip}")
+    pdf.ln(3)
+    para("Made with HireSense AI · hiresense-ai-vishal.streamlit.app", 8, "I")
+    return bytes(pdf.output())
+
+
+SAMPLE_COMPARE_JOBS = [
+    ("Data Analyst", SAMPLE_JD),
+    ("BI Reporting Analyst", """BI Reporting Analyst to maintain Excel and Power BI reports for the finance team.
+You will write SQL queries, automate monthly reporting and present results to managers.
+Experience with data quality checks and stakeholder communication is essential."""),
+    ("Registered Nurse", """Registered Nurse for a busy surgical ward. You must hold current NMC registration.
+Responsibilities include administering medication, monitoring patients after surgery,
+keeping accurate care records and supporting families and junior nursing staff."""),
+]
+
+
+def compare_section():
+    """One CV against 2-5 job adverts: which job fits best, and what each one is missing."""
+    st.caption("Paste your CV once and up to five job adverts to see which role fits you best.")
+    n_key = "cmp_n_jobs"
+    sample_col, clear_col = st.columns(2)
+    if sample_col.button("Try sample CV + 3 jobs", width="stretch", key="cmp_sample_btn"):
+        _set_cv(SAMPLE_CV)
+        st.session_state[n_key] = len(SAMPLE_COMPARE_JOBS)
+        for i, (title, jd) in enumerate(SAMPLE_COMPARE_JOBS):
+            st.session_state[f"cmp_title_{i}"] = title
+            st.session_state[f"cmp_jd_{i}"] = jd
+        st.session_state.pop("cmp_result", None)
+    if clear_col.button("Clear jobs and result", width="stretch", key="cmp_clear_btn"):
+        for i in range(5):
+            st.session_state[f"cmp_title_{i}"] = ""
+            st.session_state[f"cmp_jd_{i}"] = ""
+        st.session_state.pop("cmp_result", None)
+
+    cv_text = _shared_area("Your CV (shared with the other modes)", 220, "cmp_cv", "_cv_store")
+    st.session_state.setdefault(n_key, 3)
+    n = st.number_input("Number of jobs", min_value=2, max_value=5, step=1, key=n_key)
+    jobs = []
+    for i in range(int(n)):
+        with st.expander(f"Job {i + 1}: {st.session_state.get(f'cmp_title_{i}') or 'untitled'}",
+                         expanded=not st.session_state.get(f"cmp_jd_{i}")):
+            title = st.text_input("Job title (optional)", key=f"cmp_title_{i}")
+            jd = st.text_area("Job description", height=160, key=f"cmp_jd_{i}")
+            jobs.append((title.strip() or f"Job {i + 1}", jd))
+
+    current_hash = _hash_text(cv_text, json.dumps(jobs))
+    if st.button("⚖️ Compare jobs", type="primary", width="stretch", key="cmp_btn"):
+        ready = [(t, jd) for t, jd in jobs if len(jd.strip()) >= 50]
+        if len(cv_text.strip()) < 50:
+            st.warning("Please provide at least 50 characters of CV text.")
+            return
+        if len(ready) < 2:
+            st.warning("Add at least two job descriptions (50+ characters each), "
+                       "or click Try sample CV + 3 jobs.")
+            return
+        rows, errors = [], []
+        progress = st.progress(0.0, text="Scoring jobs…")
+        for k, (title, jd) in enumerate(ready):
+            try:
+                resp = requests.post(f"{API_BASE_URL}/match",
+                                     json={"resume_text": cv_text, "job_description": jd},
+                                     headers=visitor_headers(), timeout=120)
+                if resp.status_code == 200:
+                    rows.append({"job": title, **resp.json()})
+                else:
+                    errors.append(f"{title}: {resp.status_code}")
+            except requests.exceptions.RequestException as e:
+                errors.append(f"{title}: {e}")
+            progress.progress((k + 1) / len(ready), text=f"Scored {k + 1} of {len(ready)}")
+        progress.empty()
+        if errors:
+            st.error("Some jobs could not be scored: " + "; ".join(errors))
+        if not rows:
+            return
+        st.session_state.cmp_result = sorted(rows, key=lambda r: r["match_score"], reverse=True)
+        st.session_state.cmp_result_hash = current_hash
+
+    rows = st.session_state.get("cmp_result")
+    if not rows:
+        return
+    if st.session_state.get("cmp_result_hash") != current_hash:
+        st.warning("Inputs changed since this comparison. Click Compare jobs again.")
+        return
+    st.markdown("---")
+    best = rows[0]
+    st.subheader(f"Best fit: {best['job']} · {_rounded_percent(best['match_score'])}%")
+    table = pd.DataFrame([{
+        "Rank": i + 1, "Job": r["job"], "Match %": _rounded_percent(r["match_score"]),
+        "Skills %": None if r.get("skill_score") is None else _rounded_percent(r["skill_score"]),
+        "Semantic %": _rounded_percent(r["semantic_score"]),
+        "Band": r.get("score_band", ""),
+        "Missing skills": ", ".join(r["missing_skills"][:6]) + (
+            f" +{len(r['missing_skills']) - 6} more" if len(r["missing_skills"]) > 6 else ""),
+    } for i, r in enumerate(rows)])
+    st.dataframe(table, hide_index=True, width="stretch",
+                 column_config={"Match %": st.column_config.ProgressColumn(
+                     "Match %", min_value=0, max_value=100, format="%d%%")})
+    st.download_button("⬇️ Download comparison (CSV)", data=table.to_csv(index=False),
+                       file_name="hiresense_job_comparison.csv", mime="text/csv", key="cmp_csv_dl")
+    for i, r in enumerate(rows):
+        with st.expander(f"#{i + 1} {r['job']} — {_rounded_percent(r['match_score'])}% "
+                         f"({r.get('score_band', '')})"):
+            st.markdown("**Matched:** " + (", ".join(r["matched_skills"]) or "—"))
+            st.markdown("**Missing:** " + (", ".join(r["missing_skills"]) or "—"))
+            for tip in r.get("suggestions", []):
+                st.write(f"• {tip}")
 
 
 def rank_section():
