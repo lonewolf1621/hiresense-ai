@@ -2,12 +2,37 @@
 
 [![tests](https://github.com/lonewolf1621/hiresense-ai/actions/workflows/tests.yml/badge.svg)](https://github.com/lonewolf1621/hiresense-ai/actions/workflows/tests.yml) [![uptime](https://github.com/lonewolf1621/hiresense-ai/actions/workflows/uptime.yml/badge.svg)](https://github.com/lonewolf1621/hiresense-ai/actions/workflows/uptime.yml) [![benchmark](https://github.com/lonewolf1621/hiresense-ai/actions/workflows/benchmark.yml/badge.svg)](https://github.com/lonewolf1621/hiresense-ai/actions/workflows/benchmark.yml)
 
-Semantic CV ↔ job matching. Paste or upload a CV and a job description; HireSense scores the fit, lists matched and missing skills, and for every requirement in the job shows the line of your CV that best supports it. Recruiters can also rank up to 10 CVs against one job and download the results.
+Semantic CV ↔ job matching. Paste or upload a CV and a job description; HireSense scores the fit, lists matched and missing skills, and for every requirement in the job shows the line of your CV that best supports it.
 
-**Live demo:** [hiresense-ai-vishal.streamlit.app](https://hiresense-ai-vishal.streamlit.app) (open **🧠 Try the CV ↔ Job Matcher**, no login needed) · **API docs:** [hiresense-ai-3k4d.onrender.com/docs](https://hiresense-ai-3k4d.onrender.com/docs)
+- **Job seekers:** edit your CV and re-match to see the before/after change, compare one CV against up to five job adverts, and download a PDF or Markdown report.
+- **Recruiters:** rank up to 10 CVs against one job and download the results as CSV.
+- **Accounts (demo):** save resumes, search live job feeds and track applications from Saved to Offer.
+
+**Live demo:** [hiresense-ai-vishal.streamlit.app](https://hiresense-ai-vishal.streamlit.app) (the first tab, **🧠 Try the matcher**, needs no login; each mode has a sample to try) · **API docs:** [hiresense-ai-3k4d.onrender.com/docs](https://hiresense-ai-3k4d.onrender.com/docs)
 <sub>Free tier: the first request after a quiet period can take ~1 minute while the API wakes up. A match then takes ~4 seconds.</sub>
 
+| Score a CV against a job | Re-match after editing: before/after | One CV vs several jobs |
+|---|---|---|
+| ![Matcher](docs/screenshots/01-matcher.png) | ![Before/after](docs/screenshots/02-before-after.png) | ![Compare jobs](docs/screenshots/03-compare-jobs.png) |
+
 ---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Browser] --> FE[Streamlit front end<br/>Streamlit Community Cloud]
+    FE -->|REST + JWT| API[FastAPI backend<br/>Render, Docker]
+    API --> M[Matcher<br/>skills + MiniLM/ONNX + FAISS]
+    API --> J[Job feeds<br/>Remotive, Arbeitnow, Adzuna]
+    API -.optional.-> FS[(Firestore<br/>usage history, accounts)]
+    API -.optional.-> BR[Brevo API<br/>password-reset email]
+    GH[GitHub Actions] -->|tests on every PR| API
+    GH -->|uptime every ~6 h, wakes Streamlit| FE
+    GH -->|weekly public benchmark| M
+```
+
+The front end only talks to the API; all matching, accounts and storage live behind it. Firestore and Brevo are switched on by environment variables and the API runs without them (in-memory demo mode).
 
 ## How matching works
 
@@ -63,23 +88,35 @@ curl -X POST https://hiresense-ai-3k4d.onrender.com/api/match \
 
 [`benchmarks/fit_benchmark.py`](benchmarks/fit_benchmark.py) scores the test split of [cnamuangtoun/resume-job-description-fit](https://huggingface.co/datasets/cnamuangtoun/resume-job-description-fit): 1,759 real CV / job-advert pairs labelled *No Fit* (857), *Potential Fit* (444) or *Good Fit* (458). HireSense is not trained on this data; weights are tuned on a train sample only. Runs in GitHub Actions ([`benchmark.yml`](.github/workflows/benchmark.yml)); results in [`benchmarks/results/`](benchmarks/results/).
 
-| Score (test set, n = 1,759) | ROC-AUC fit vs no fit | Spearman vs label |
+| Score (test set, n = 1,759; weekly run of 27 Dec 2026) | ROC-AUC fit vs no fit | Spearman vs label |
 |---|---|---|
-| Overall match score (0.6 skills / 0.4 semantic) | 0.552 | 0.07 |
-| Semantic coverage only | **0.563** | 0.06 |
-| Skill coverage only | 0.521 | 0.05 |
+| Overall match score (0.6 skills / 0.4 semantic) | **0.576** (was 0.552) | 0.10 (was 0.07) |
+| Semantic coverage only | 0.567 | 0.07 |
+| Skill coverage only | 0.564 (was 0.521) | 0.11 |
+
+The overall score rose from 0.552 to 0.576 after the skill vocabulary grew from 75 to 178 skills with multi-word skills and synonyms (Power BI, A/B testing, "statistical analysis" → statistics).
 
 **Honest reading:** the score agrees with these labels only slightly better than chance (0.5). The labels judge overall fit (seniority, domain, career history) across all industries, while HireSense's skill vocabulary is tech-focused; models fine-tuned on this dataset also score close to the floor according to their own model cards. Two things changed because of the benchmark:
 
 - **Boilerplate filtering:** a [feature experiment](benchmarks/feature_experiment.py) over 11 signals (selected on the train split, reported on test) showed that scoring only requirement and duty sentences beats scoring every line, so the matcher now ignores "About us", benefits and mission text (semantic AUC 0.547 → 0.563).
-- **Where the signal is:** whole-document similarity (0.58) and a logistic regression over all signals (0.59) were the strongest; on this mixed-industry data skill coverage adds little. Both are documented for the next iteration rather than shipped, as the gain is small.
+- **Model choice:** [`benchmarks/model_experiment.py`](benchmarks/model_experiment.py) compared five embedding models small enough for a 512 MB server, choosing on a 2,000-pair train sample and reporting once on test ([results](benchmarks/results/model_experiment.json)):
+
+  | Model | Live score, test AUC | Learned combiner: train CV / test AUC | Pairs/s |
+  |---|---|---|---|
+  | **all-MiniLM-L6-v2 (kept)** | **0.584** | **0.655** / 0.600 | **14.9** |
+  | BAAI/bge-small-en-v1.5 | 0.584 | 0.647 / 0.606 | 9.6 |
+  | snowflake-arctic-embed-xs | 0.557 | 0.633 / 0.590 | 14.8 |
+  | snowflake-arctic-embed-s | 0.560 | 0.644 / 0.581 | 11.0 |
+  | jina-embeddings-v2-small-en | 0.563 | 0.644 / 0.617 | 13.2 |
+
+  No model beat MiniLM on the live score; bge-small tied it at 36 % lower throughput. The live column runs the exact production pipeline (`matcher.match`, including low-signal caps), so it differs slightly from the weekly table above. A logistic regression over 11 signals, fitted on train with resume-grouped cross-validation, adds only +0.016 test AUC, so it is not shipped: the gain does not justify replacing the plain "60 % skills + 40 % meaning" score users can follow. Test resumes never seen in train are only 97 pairs, too few to rank models on.
 
 **Speed:** 0.22 s per CV/job pair with a cold cache, about **16,700 pairs per hour on one CPU** (GitHub Actions runner); repeated CV and job lines are cached.
 
 ### Regression tests
 
 - `python evaluate.py` scores skill extraction on [`data/eval/skill_extraction.json`](data/eval/skill_extraction.json): 40 hand-labelled sentences (95 skill mentions) including traps such as C++/C#, Node.js, "sentence-transformers" vs "transformers", and English uses of *go* and *rest*. All pass; the set was written alongside the extractor, so it is a regression suite that CI enforces (F1 ≥ 0.90), not a benchmark.
-- `pytest -q` covers the matcher (scoring, boilerplate filtering, empty inputs) and the API (register → login → profile, wrong passwords, duplicate emails, token checks, `/api/match`, `/api/match/file`, CV ranking).
+- `pytest -q` (88 tests) covers the matcher (scoring, boilerplate filtering, empty inputs), the API (register → login → profile, wrong passwords, duplicate emails, token checks, `/api/match`, `/api/match/file`, CV ranking, password reset, usage history) and the Streamlit UI through `AppTest` (sample flows, mode switching, before/after re-score, job comparison, PDF report).
 
 ## Security
 
@@ -170,7 +207,7 @@ benchmarks/                  Public fit benchmark, feature experiment and result
 - **Job search** uses public feeds: Remotive (remote jobs worldwide) and Arbeitnow (Europe) need no key; UK, US, India and other on-site jobs come from Adzuna when `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` are set. Adzuna returns shortened descriptions. The older Indeed/Naukri/Internshala scrapers in `scrapers/` are not used.
 - **Demo storage:** without Firebase, accounts, profiles, resumes and applications are kept in API memory and reset on restart; resume previews use extracted text and no public file URL is created.
 - **Skill vocabulary** covers 178 recognised skills, mainly tech/data/business with some healthcare terms; unrecognised requirements rely on the semantic score and are labelled as such.
-- Planned: a learned fit model on top of the current signals (benchmarked at ROC-AUC 0.59 vs 0.55), and optional LLM re-ranking of the top requirements.
+- Considered and measured: a learned fit model on top of the current signals (+0.016 test ROC-AUC, not shipped; see Evaluation). Planned: optional LLM re-ranking of the top requirements.
 
 ## License
 

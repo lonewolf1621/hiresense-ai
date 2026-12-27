@@ -1,0 +1,422 @@
+{
+  "n_train_sample": 2000,
+  "n_test": 1759,
+  "models": {
+    "sentence-transformers/all-MiniLM-L6-v2": {
+      "load_seconds": 1.6,
+      "rss_mb_after_load": 959.0,
+      "rss_mb_growth": 479.0,
+      "pairs_per_second": 14.94,
+      "production_score": {
+        "test_auc_fit_vs_nofit": 0.5838,
+        "test_auc_good_vs_nofit": 0.5752,
+        "test_spearman": 0.1284
+      },
+      "single_signals": {
+        "sem_mean_all": {
+          "train_auc": 0.6098,
+          "test_auc": 0.5627
+        },
+        "sem_mean_req": {
+          "train_auc": 0.6191,
+          "test_auc": 0.5704
+        },
+        "sem_top5": {
+          "train_auc": 0.625,
+          "test_auc": 0.5695
+        },
+        "sem_max": {
+          "train_auc": 0.6188,
+          "test_auc": 0.5983
+        },
+        "doc_cosine": {
+          "train_auc": 0.6428,
+          "test_auc": 0.5987
+        }
+      },
+      "logistic_regression": {
+        "train_grouped_cv_auc": 0.6545,
+        "train_grouped_cv_std": 0.0324,
+        "test_auc_fit_vs_nofit": 0.6003,
+        "test_auc_good_vs_nofit": 0.5839,
+        "test_spearman": 0.1491,
+        "test_auc_unseen_resumes": 0.6333,
+        "n_test_unseen": 97,
+        "scaler_mean": {
+          "skill_coverage": 0.236681,
+          "skill_jaccard": 0.09957,
+          "n_jd_skills": 4.7145,
+          "n_cv_skills": 8.9925,
+          "n_matched_skills": 1.0495,
+          "sem_mean_all": 0.385116,
+          "sem_mean_req": 0.396606,
+          "sem_top5": 0.416766,
+          "sem_max": 0.496383,
+          "doc_cosine": 0.566455,
+          "lex_cosine": 0.363628
+        },
+        "scaler_scale": {
+          "skill_coverage": 0.306069,
+          "skill_jaccard": 0.159815,
+          "n_jd_skills": 4.358324,
+          "n_cv_skills": 8.529387,
+          "n_matched_skills": 1.612777,
+          "sem_mean_all": 0.070171,
+          "sem_mean_req": 0.072595,
+          "sem_top5": 0.075491,
+          "sem_max": 0.087258,
+          "doc_cosine": 0.112708,
+          "lex_cosine": 0.126623
+        },
+        "coef": {
+          "skill_coverage": 0.136901,
+          "skill_jaccard": 0.053535,
+          "n_jd_skills": 0.00035,
+          "n_cv_skills": 0.028285,
+          "n_matched_skills": 0.109206,
+          "sem_mean_all": -0.185875,
+          "sem_mean_req": 0.403277,
+          "sem_top5": -0.070525,
+          "sem_max": -0.089924,
+          "doc_cosine": 0.449461,
+          "lex_cosine": 0.007032
+        },
+        "intercept": -0.073749
+      }
+    },
+    "BAAI/bge-small-en-v1.5": {
+      "load_seconds": 0.4,
+      "rss_mb_after_load": 973.0,
+      "rss_mb_growth": 14.0,
+      "pairs_per_second": 9.55,
+      "production_score": {
+        "test_auc_fit_vs_nofit": 0.5836,
+        "test_auc_good_vs_nofit": 0.5919,
+        "test_spearman": 0.1415
+      },
+      "single_signals": {
+        "sem_mean_all": {
+          "train_auc": 0.6073,
+          "test_auc": 0.5631
+        },
+        "sem_mean_req": {
+          "train_auc": 0.6144,
+          "test_auc": 0.5711
+        },
+        "sem_top5": {
+          "train_auc": 0.6169,
+          "test_auc": 0.5671
+        },
+        "sem_max": {
+          "train_auc": 0.6117,
+          "test_auc": 0.6023
+        },
+        "doc_cosine": {
+          "train_auc": 0.6164,
+          "test_auc": 0.5842
+        }
+      },
+      "logistic_regression": {
+        "train_grouped_cv_auc": 0.6467,
+        "train_grouped_cv_std": 0.0264,
+        "test_auc_fit_vs_nofit": 0.6056,
+        "test_auc_good_vs_nofit": 0.6029,
+        "test_spearman": 0.1684,
+        "test_auc_unseen_resumes": 0.727,
+        "n_test_unseen": 97,
+        "scaler_mean": {
+          "skill_coverage": 0.236681,
+          "skill_jaccard": 0.09957,
+          "n_jd_skills": 4.7145,
+          "n_cv_skills": 8.9925,
+          "n_matched_skills": 1.0495,
+          "sem_mean_all": 0.633519,
+          "sem_mean_req": 0.641395,
+          "sem_top5": 0.652962,
+          "sem_max": 0.697275,
+          "doc_cosine": 0.827606,
+          "lex_cosine": 0.363628
+        },
+        "scaler_scale": {
+          "skill_coverage": 0.306069,
+          "skill_jaccard": 0.159815,
+          "n_jd_skills": 4.358324,
+          "n_cv_skills": 8.529387,
+          "n_matched_skills": 1.612777,
+          "sem_mean_all": 0.037147,
+          "sem_mean_req": 0.038438,
+          "sem_top5": 0.040795,
+          "sem_max": 0.048428,
+          "doc_cosine": 0.055769,
+          "lex_cosine": 0.126623
+        },
+        "coef": {
+          "skill_coverage": 0.116251,
+          "skill_jaccard": 0.108253,
+          "n_jd_skills": -0.03922,
+          "n_cv_skills": 0.032808,
+          "n_matched_skills": 0.10619,
+          "sem_mean_all": 0.063286,
+          "sem_mean_req": 0.293139,
+          "sem_top5": -0.10456,
+          "sem_max": -0.050863,
+          "doc_cosine": 0.328967,
+          "lex_cosine": 0.016844
+        },
+        "intercept": -0.073441
+      }
+    },
+    "snowflake/snowflake-arctic-embed-xs": {
+      "load_seconds": 1.6,
+      "rss_mb_after_load": 994.0,
+      "rss_mb_growth": 22.0,
+      "pairs_per_second": 14.84,
+      "production_score": {
+        "test_auc_fit_vs_nofit": 0.5567,
+        "test_auc_good_vs_nofit": 0.5634,
+        "test_spearman": 0.0983
+      },
+      "single_signals": {
+        "sem_mean_all": {
+          "train_auc": 0.5548,
+          "test_auc": 0.5252
+        },
+        "sem_mean_req": {
+          "train_auc": 0.5611,
+          "test_auc": 0.5265
+        },
+        "sem_top5": {
+          "train_auc": 0.5566,
+          "test_auc": 0.5343
+        },
+        "sem_max": {
+          "train_auc": 0.5453,
+          "test_auc": 0.5223
+        },
+        "doc_cosine": {
+          "train_auc": 0.5861,
+          "test_auc": 0.568
+        }
+      },
+      "logistic_regression": {
+        "train_grouped_cv_auc": 0.633,
+        "train_grouped_cv_std": 0.024,
+        "test_auc_fit_vs_nofit": 0.5901,
+        "test_auc_good_vs_nofit": 0.6115,
+        "test_spearman": 0.1652,
+        "test_auc_unseen_resumes": 0.6387,
+        "n_test_unseen": 97,
+        "scaler_mean": {
+          "skill_coverage": 0.236681,
+          "skill_jaccard": 0.09957,
+          "n_jd_skills": 4.7145,
+          "n_cv_skills": 8.9925,
+          "n_matched_skills": 1.0495,
+          "sem_mean_all": 0.791057,
+          "sem_mean_req": 0.792804,
+          "sem_top5": 0.801298,
+          "sem_max": 0.836291,
+          "doc_cosine": 0.903234,
+          "lex_cosine": 0.363628
+        },
+        "scaler_scale": {
+          "skill_coverage": 0.306069,
+          "skill_jaccard": 0.159815,
+          "n_jd_skills": 4.358324,
+          "n_cv_skills": 8.529387,
+          "n_matched_skills": 1.612777,
+          "sem_mean_all": 0.03307,
+          "sem_mean_req": 0.033375,
+          "sem_top5": 0.038083,
+          "sem_max": 0.042777,
+          "doc_cosine": 0.047517,
+          "lex_cosine": 0.126623
+        },
+        "coef": {
+          "skill_coverage": 0.135999,
+          "skill_jaccard": 0.147088,
+          "n_jd_skills": 0.001396,
+          "n_cv_skills": 0.036781,
+          "n_matched_skills": 0.123854,
+          "sem_mean_all": 0.02614,
+          "sem_mean_req": 0.336702,
+          "sem_top5": -0.179191,
+          "sem_max": -0.284618,
+          "doc_cosine": 0.309204,
+          "lex_cosine": 0.107614
+        },
+        "intercept": -0.068512
+      }
+    },
+    "snowflake/snowflake-arctic-embed-s": {
+      "load_seconds": 0.8,
+      "rss_mb_after_load": 1034.0,
+      "rss_mb_growth": 39.0,
+      "pairs_per_second": 11.01,
+      "production_score": {
+        "test_auc_fit_vs_nofit": 0.56,
+        "test_auc_good_vs_nofit": 0.5689,
+        "test_spearman": 0.1051
+      },
+      "single_signals": {
+        "sem_mean_all": {
+          "train_auc": 0.5725,
+          "test_auc": 0.5403
+        },
+        "sem_mean_req": {
+          "train_auc": 0.5898,
+          "test_auc": 0.5452
+        },
+        "sem_top5": {
+          "train_auc": 0.5829,
+          "test_auc": 0.5441
+        },
+        "sem_max": {
+          "train_auc": 0.5538,
+          "test_auc": 0.5547
+        },
+        "doc_cosine": {
+          "train_auc": 0.5857,
+          "test_auc": 0.5656
+        }
+      },
+      "logistic_regression": {
+        "train_grouped_cv_auc": 0.6436,
+        "train_grouped_cv_std": 0.0264,
+        "test_auc_fit_vs_nofit": 0.5805,
+        "test_auc_good_vs_nofit": 0.6022,
+        "test_spearman": 0.1491,
+        "test_auc_unseen_resumes": 0.6167,
+        "n_test_unseen": 97,
+        "scaler_mean": {
+          "skill_coverage": 0.236681,
+          "skill_jaccard": 0.09957,
+          "n_jd_skills": 4.7145,
+          "n_cv_skills": 8.9925,
+          "n_matched_skills": 1.0495,
+          "sem_mean_all": 0.777708,
+          "sem_mean_req": 0.780199,
+          "sem_top5": 0.788688,
+          "sem_max": 0.824086,
+          "doc_cosine": 0.896882,
+          "lex_cosine": 0.363628
+        },
+        "scaler_scale": {
+          "skill_coverage": 0.306069,
+          "skill_jaccard": 0.159815,
+          "n_jd_skills": 4.358324,
+          "n_cv_skills": 8.529387,
+          "n_matched_skills": 1.612777,
+          "sem_mean_all": 0.034105,
+          "sem_mean_req": 0.035027,
+          "sem_top5": 0.039396,
+          "sem_max": 0.042587,
+          "doc_cosine": 0.050971,
+          "lex_cosine": 0.126623
+        },
+        "coef": {
+          "skill_coverage": 0.137389,
+          "skill_jaccard": 0.136387,
+          "n_jd_skills": -0.021056,
+          "n_cv_skills": 0.025367,
+          "n_matched_skills": 0.132291,
+          "sem_mean_all": -0.183591,
+          "sem_mean_req": 0.614756,
+          "sem_top5": -0.109274,
+          "sem_max": -0.367954,
+          "doc_cosine": 0.294816,
+          "lex_cosine": 0.100665
+        },
+        "intercept": -0.069431
+      }
+    },
+    "jinaai/jina-embeddings-v2-small-en": {
+      "load_seconds": 0.8,
+      "rss_mb_after_load": 1259.0,
+      "rss_mb_growth": 226.0,
+      "pairs_per_second": 13.21,
+      "production_score": {
+        "test_auc_fit_vs_nofit": 0.5628,
+        "test_auc_good_vs_nofit": 0.573,
+        "test_spearman": 0.1129
+      },
+      "single_signals": {
+        "sem_mean_all": {
+          "train_auc": 0.6045,
+          "test_auc": 0.5851
+        },
+        "sem_mean_req": {
+          "train_auc": 0.6118,
+          "test_auc": 0.5864
+        },
+        "sem_top5": {
+          "train_auc": 0.6184,
+          "test_auc": 0.5789
+        },
+        "sem_max": {
+          "train_auc": 0.6129,
+          "test_auc": 0.6126
+        },
+        "doc_cosine": {
+          "train_auc": 0.6043,
+          "test_auc": 0.5792
+        }
+      },
+      "logistic_regression": {
+        "train_grouped_cv_auc": 0.6435,
+        "train_grouped_cv_std": 0.03,
+        "test_auc_fit_vs_nofit": 0.6166,
+        "test_auc_good_vs_nofit": 0.6138,
+        "test_spearman": 0.1854,
+        "test_auc_unseen_resumes": 0.7032,
+        "n_test_unseen": 97,
+        "scaler_mean": {
+          "skill_coverage": 0.236681,
+          "skill_jaccard": 0.09957,
+          "n_jd_skills": 4.7145,
+          "n_cv_skills": 8.9925,
+          "n_matched_skills": 1.0495,
+          "sem_mean_all": 0.798725,
+          "sem_mean_req": 0.802482,
+          "sem_top5": 0.808928,
+          "sem_max": 0.834395,
+          "doc_cosine": 0.922113,
+          "lex_cosine": 0.363628
+        },
+        "scaler_scale": {
+          "skill_coverage": 0.306069,
+          "skill_jaccard": 0.159815,
+          "n_jd_skills": 4.358324,
+          "n_cv_skills": 8.529387,
+          "n_matched_skills": 1.612777,
+          "sem_mean_all": 0.020709,
+          "sem_mean_req": 0.022142,
+          "sem_top5": 0.02308,
+          "sem_max": 0.026753,
+          "doc_cosine": 0.030806,
+          "lex_cosine": 0.126623
+        },
+        "coef": {
+          "skill_coverage": 0.143771,
+          "skill_jaccard": 0.09227,
+          "n_jd_skills": -0.022667,
+          "n_cv_skills": -0.007623,
+          "n_matched_skills": 0.120228,
+          "sem_mean_all": 0.011757,
+          "sem_mean_req": 0.27836,
+          "sem_top5": 0.008877,
+          "sem_max": -0.032579,
+          "doc_cosine": 0.238111,
+          "lex_cosine": 0.031961
+        },
+        "intercept": -0.07411
+      }
+    }
+  },
+  "run": {
+    "workflow": "feature-experiment (GitHub Actions)",
+    "run_id": 52171976704,
+    "date": "2026-12-27",
+    "note": "rss_mb_after_load is the process peak, cumulative across models run in sequence"
+  }
+}
