@@ -4,6 +4,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from typing import Optional, List, Dict
 import uvicorn
+from contextlib import asynccontextmanager
 import os
 from datetime import datetime, timedelta
 import jwt
@@ -100,7 +101,17 @@ def verify_token(token: str) -> Dict:
         raise HTTPException(status_code=401, detail="Invalid token")
 
 # FastAPI App
+@asynccontextmanager
+async def lifespan(_app):
+    # Start loading the embedding model so the first match request is fast.
+    matcher.warm_up()
+    yield
+    # Render stops the server when it sleeps: save the usage counts first.
+    usage.flush()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="HireSense API",
     version="1.0.0",
     description="Smart Resume and Job Matching Platform",
@@ -142,11 +153,6 @@ def _visitor_id(request: Request) -> str:
     ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
           or (request.client.host if request.client else ""))
     return f"a:{ip}|{request.headers.get('user-agent', '')[:200]}"
-
-
-@app.on_event("shutdown")
-def _save_usage():
-    usage.flush()
 
 
 def _demo_user_by_id(uid: str):
@@ -796,12 +802,6 @@ async def delete_application(app_id: str, current_user: dict = Depends(get_curre
 class MatchRequest(BaseModel):
     resume_text: str = Field(..., min_length=50, max_length=30000)
     job_description: str = Field(..., min_length=50, max_length=30000)
-
-
-@app.on_event("startup")
-async def warm_matcher():
-    """Start loading the embedding model so the first match request is fast."""
-    matcher.warm_up()
 
 
 @app.post("/api/match")

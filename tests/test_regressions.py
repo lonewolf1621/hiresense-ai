@@ -1,8 +1,12 @@
 """Regression tests for the 2026-12-13 HireSense trust/demo fixes."""
 import io
+from pathlib import Path
 import uuid
 
 import docx
+
+# Absolute path: newer Streamlit resolves AppTest paths against the test file, not the cwd
+APP_FILE = str(Path(__file__).resolve().parent.parent / "streamlit_app.py")
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -242,7 +246,7 @@ def test_streamlit_apptest_sample_clear_and_admin_empty_warning(monkeypatch):
             return {}
 
     monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResponse())
-    at = AppTest.from_file("streamlit_app.py").run(timeout=30)
+    at = AppTest.from_file(APP_FILE).run(timeout=30)
     assert not at.exception
     # The name sits above the tabs (always visible); the uptime check waits for "HireSense"
     assert any("HireSense AI" in m.value for m in at.main.markdown)
@@ -392,7 +396,7 @@ def test_streamlit_login_invalid_email_is_specific(monkeypatch):
             return {}
 
     monkeypatch.setattr(requests, "get", lambda *a, **k: FakeResponse())
-    at = AppTest.from_file("streamlit_app.py").run(timeout=30)
+    at = AppTest.from_file(APP_FILE).run(timeout=30)
     next(x for x in at.text_input if x.key == "login_email").set_value("not-an-email")
     next(x for x in at.text_input if x.key == "login_password").set_value("wrong-password")
     next(b for b in at.button if b.label == "🔓 Login").click().run(timeout=30)
@@ -520,7 +524,7 @@ def test_streamlit_register_double_submit_calls_api_once(monkeypatch):
         return FakeResponse({})
 
     monkeypatch.setattr(requests, "request", fake_request)
-    at = AppTest.from_file("streamlit_app.py").run(timeout=30)
+    at = AppTest.from_file(APP_FILE).run(timeout=30)
     next(x for x in at.text_input if x.key == "reg_name").set_value("Dummy")
     next(x for x in at.text_input if x.key == "reg_email").set_value("dummy@example.com")
     next(x for x in at.text_input if x.key == "reg_password").set_value("password-1")
