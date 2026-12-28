@@ -18,6 +18,13 @@ WAKE_TEXT = "get this app back up"
 APP_MARKERS = ("CV ↔ Job Matcher",)
 
 
+def app_text_frame(f):
+    try:
+        return f.locator("body").inner_text(timeout=2000)
+    except Exception:
+        return ""
+
+
 def app_text(page):
     texts = []
     for frame in page.frames:
@@ -50,6 +57,19 @@ def main():
             seen = expect.lower() in text.lower() or any(m.lower() in text.lower() for m in APP_MARKERS)
             if seen and WAKE_TEXT not in text.lower():
                 print(f"OK   app rendered after {time.time() - start:.0f}s (woken={woke})")
+                # TEMPORARY live check (diag branch only): run the sample match.
+                import re as _re
+                fr = next(f for f in page.frames if "Try sample CV" in app_text_frame(f))
+                fr.get_by_role("button", name="Try sample CV + job").click()
+                page.wait_for_timeout(4000)
+                fr.locator("button", has_text=_re.compile(r"^\W*Match$")).first.click()
+                page.wait_for_timeout(15000)
+                txt = " ".join(app_text(page).split())
+                for probe in ("Why this score?", "Strengthen these first", "Was this score about right?",
+                              "Overall match"):
+                    print(f"PROBE {probe!r}: {probe in txt}")
+                api = page.request.get("https://hiresense-ai-3k4d.onrender.com/openapi.json").json()
+                print("PROBE api /api/feedback:", "/api/feedback" in api.get("paths", {}))
                 browser.close()
                 return
             page.wait_for_timeout(10_000)
