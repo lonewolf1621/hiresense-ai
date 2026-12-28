@@ -156,4 +156,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # TEMPORARY (experiment branch only)
+    from benchmarks.required_experiment import main as req_main
+    req_main()
