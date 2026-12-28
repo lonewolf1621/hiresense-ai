@@ -26,6 +26,9 @@ import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Set
+import logging
+
+log = logging.getLogger(__name__)
 
 COLLECTION = "usage_daily"
 FLUSH_EVERY_SECONDS = 60
@@ -45,7 +48,9 @@ FEATURES = {
     ("POST", "/api/auth/login"): "logins",
     ("POST", "/api/auth/password-reset/confirm"): "password_resets",
 }
-COUNTERS = ["requests", "errors_5xx", *sorted(set(FEATURES.values()))]
+# "Was this score about right?" answers from the matcher (no CV text is stored).
+FEEDBACK = ("about_right", "too_high", "too_low")
+COUNTERS = ["requests", "errors_5xx", *sorted(set(FEATURES.values())), *(f"feedback_{v}" for v in FEEDBACK)]
 
 # Not real usage: uptime pings, docs, the admin panel itself.
 IGNORED = ("/", "/health", "/docs", "/redoc", "/openapi.json")
@@ -83,7 +88,7 @@ def _firestore_client():
         cred = service_account.Credentials.from_service_account_info(info)
         return firestore.Client(project=info.get("project_id"), credentials=cred)
     except Exception as e:  # never break the API because analytics failed
-        print(f"[USAGE] Firestore not available, keeping usage in memory: {e}")
+        log.warning(f"[USAGE] Firestore not available, keeping usage in memory: {e}")
         return None
 
 
@@ -123,6 +128,15 @@ class UsageStore:
             if self.client is None:
                 self._trim_memory()
 
+    def count(self, counter: str) -> None:
+        """Add one to a named daily counter (e.g. feedback_about_right)."""
+        if counter not in COUNTERS:
+            raise ValueError(f"unknown counter {counter}")
+        with _lock:
+            self._counts[_today()][counter] += 1
+            if self.client is None:
+                self._trim_memory()
+
     def _trim_memory(self) -> None:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=MEMORY_DAYS)).strftime("%Y-%m-%d")
         for d in [d for d in self._counts if d < cutoff]:
@@ -158,7 +172,7 @@ class UsageStore:
             self.last_flush, self.last_error = time.time(), None
         except Exception as e:
             self.last_error = str(e)[:300]
-            print(f"[USAGE] Flush failed, will retry: {e}")
+            log.error(f"[USAGE] Flush failed, will retry: {e}")
             with _lock:  # put the counts back so nothing is lost
                 for day, c in counts.items():
                     for k, v in c.items():

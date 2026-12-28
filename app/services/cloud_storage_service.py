@@ -1,6 +1,9 @@
 from datetime import timedelta
 
 from config.firebase_config import storage_bucket
+import logging
+
+log = logging.getLogger(__name__)
 
 
 class CloudStorageService:
@@ -19,7 +22,7 @@ class CloudStorageService:
             blob.upload_from_filename(file_path)
             return CloudStorageService._signed_url(blob)
         except Exception as e:
-            print(f"Error uploading resume: {e}")
+            log.error(f"Error uploading resume: {e}")
             return None
 
     @staticmethod
@@ -31,7 +34,7 @@ class CloudStorageService:
             blob.upload_from_string(file_bytes)
             return CloudStorageService._signed_url(blob)
         except Exception as e:
-            print(f"Error uploading resume: {e}")
+            log.error(f"Error uploading resume: {e}")
             return None
 
     @staticmethod
@@ -42,7 +45,7 @@ class CloudStorageService:
             blob = storage_bucket.blob(f"resumes/{user_id}/{file_name}")
             return blob.download_as_bytes()
         except Exception as e:
-            print(f"Error downloading resume: {e}")
+            log.error(f"Error downloading resume: {e}")
             return None
 
     @staticmethod
@@ -54,7 +57,7 @@ class CloudStorageService:
             blob.delete()
             return True
         except Exception as e:
-            print(f"Error deleting resume: {e}")
+            log.error(f"Error deleting resume: {e}")
             return False
 
     @staticmethod
@@ -65,5 +68,5 @@ class CloudStorageService:
             blobs = storage_bucket.list_blobs(prefix=f"resumes/{user_id}/")
             return [blob.name for blob in blobs]
         except Exception as e:
-            print(f"Error listing resumes: {e}")
+            log.error(f"Error listing resumes: {e}")
             return []

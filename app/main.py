@@ -1,8 +1,16 @@
+import logging
+import os
+
+# One readable line per event, with level and source; LOG_LEVEL=DEBUG shows step-by-step detail.
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO").upper(),
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
 from fastapi import FastAPI, HTTPException, Depends, UploadFile, File, Form, Header, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from starlette.concurrency import run_in_threadpool
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Literal
 import uvicorn
 from contextlib import asynccontextmanager
 import os
@@ -17,10 +25,11 @@ from config.firebase_config import db, storage_bucket
 from app.services.firestore_service import FirestoreService
 from app.services.cloud_storage_service import CloudStorageService
 from app.services import matcher, job_feeds
-from app import admin, password_reset
+from app import admin, password_reset, rate_limit
 from app.usage_store import store as usage
 import time as _time
 from fastapi import Request
+log = logging.getLogger(__name__)
 
 # ============= CONFIG =============
 SECRET_KEY = os.getenv("SECRET_KEY")
@@ -28,12 +37,12 @@ if not SECRET_KEY:
     # No hard-coded fallback: tokens are signed with a random per-process key,
     # so they stop working after a restart. Set SECRET_KEY in production.
     SECRET_KEY = secrets.token_urlsafe(32)
-    print("[CONFIG] SECRET_KEY not set; using a random key for this process")
+    log.warning("[CONFIG] SECRET_KEY not set; using a random key for this process")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
 FIREBASE_AVAILABLE = db is not None
-print(f"Firebase Available: {FIREBASE_AVAILABLE}")
+log.info(f"Firebase Available: {FIREBASE_AVAILABLE}")
 
 # Without Firebase, accounts live in memory (cleared on restart) but passwords
 # are still hashed and checked, so the demo behaves like the real thing.
@@ -63,7 +72,7 @@ def safe_hash_password(password: str) -> str:
         
         return pwd_context.hash(password)
     except Exception as e:
-        print(f"[ERROR] Hash password failed: {e}")
+        log.error(f"[ERROR] Hash password failed: {e}")
         raise
 
 def safe_verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -77,7 +86,7 @@ def safe_verify_password(plain_password: str, hashed_password: str) -> bool:
         
         return pwd_context.verify(plain_password, hashed_password)
     except Exception as e:
-        print(f"[ERROR] Verify password failed: {e}")
+        log.error(f"[ERROR] Verify password failed: {e}")
         return False
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
@@ -124,6 +133,21 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def _rate_limit(request: Request, call_next):
+    """Per-visitor limits on the public match and feedback endpoints."""
+    group = rate_limit.group_for(request.url.path) if request.method == "POST" else None
+    if group:
+        wait = rate_limit.check(group, _visitor_id(request))
+        if wait is not None:
+            admin.log_event("rate_limited", group=group, path=request.url.path)
+            return JSONResponse(
+                status_code=429, headers={"Retry-After": str(wait)},
+                content={"detail": f"You're sending requests very quickly. Please wait {wait} "
+                                   f"second{'s' if wait != 1 else ''} and try again."})
+    return await call_next(request)
+
 
 @app.middleware("http")
 async def _metrics(request: Request, call_next):
@@ -295,23 +319,23 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
 async def register(user: UserRegister):
     """Register a new user account."""
     admin.feature_on("registration_enabled")
-    print("[REGISTER] Attempt")
+    log.debug("[REGISTER] Attempt")
     try:
         user_id = str(uuid.uuid4())
-        print(f"[REGISTER] Generated user_id: {user_id}")
+        log.debug(f"[REGISTER] Generated user_id: {user_id}")
         
         # Hash password with 72-byte safety
         hashed = safe_hash_password(user.password)
-        print(f"[REGISTER] Password hashed successfully")
+        log.debug("[REGISTER] Password hashed successfully")
 
         if FIREBASE_AVAILABLE:
-            print(f"[REGISTER] Checking if email exists in Firebase")
+            log.debug("[REGISTER] Checking if email exists in Firebase")
             exists = list(db.collection('users').where('email', '==', user.email).stream())
             if exists:
-                print(f"[REGISTER] Email already exists")
+                log.debug("[REGISTER] Email already exists")
                 raise HTTPException(status_code=400, detail="Email already exists")
             
-            print(f"[REGISTER] Creating user in Firebase")
+            log.debug("[REGISTER] Creating user in Firebase")
             db.collection('users').document(user_id).set({
                 'email': user.email,
                 'name': user.name,
@@ -326,7 +350,7 @@ async def register(user: UserRegister):
                     'createdAt': datetime.now()
                 }
             })
-            print(f"[REGISTER] User created in Firebase")
+            log.debug("[REGISTER] User created in Firebase")
         else:
             key = user.email.lower()
             with _DEMO_LOCK:
@@ -338,7 +362,7 @@ async def register(user: UserRegister):
                                                 "targetCities": [], "targetCompanies": []},
                                     "created": datetime.utcnow().isoformat(timespec="seconds"),
                                     "locked": False, "last_login": None}
-            print(f"[REGISTER] Created in-memory demo user")
+            log.debug("[REGISTER] Created in-memory demo user")
 
         token = create_access_token({"sub": user_id})
         admin.log_event("user_registered", email=user.email)
@@ -352,10 +376,10 @@ async def register(user: UserRegister):
             "token_type": "bearer"
         }
     except HTTPException as e:
-        print(f"[REGISTER] HTTPException: {e.detail}")
+        log.info(f"[REGISTER] HTTPException: {e.detail}")
         raise
     except Exception as e:
-        print(f"[REGISTER] ERROR: {str(e)}")
+        log.error(f"[REGISTER] ERROR: {str(e)}")
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
@@ -365,22 +389,22 @@ async def login(user: UserLogin):
     """Login with email and password."""
     try:
         if FIREBASE_AVAILABLE:
-            print(f"[LOGIN] Checking Firebase")
+            log.debug("[LOGIN] Checking Firebase")
             docs = list(db.collection('users').where('email', '==', user.email).stream())
             if not docs:
-                print(f"[LOGIN] User not found")
+                log.debug("[LOGIN] User not found")
                 raise HTTPException(status_code=401, detail="Invalid credentials")
             
             udoc = docs[0]
             udata = udoc.to_dict()
             uid = udoc.id
             
-            print(f"[LOGIN] Verifying password")
+            log.debug("[LOGIN] Verifying password")
             if not safe_verify_password(user.password, udata.get('password', '')):
-                print(f"[LOGIN] Password incorrect")
+                log.debug("[LOGIN] Password incorrect")
                 raise HTTPException(status_code=401, detail="Invalid credentials")
             
-            print(f"[LOGIN] Login successful")
+            log.debug("[LOGIN] Login successful")
         else:
             udata = _DEMO_USERS.get(user.email.lower())
             if not udata or not safe_verify_password(user.password, udata["password"]):
@@ -406,12 +430,29 @@ async def login(user: UserLogin):
     except HTTPException:
         raise
     except Exception as e:
-        print(f"[LOGIN] ERROR: {str(e)}")
+        log.error(f"[LOGIN] ERROR: {str(e)}")
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
 
 # ============= PROFILE ROUTES =============
+# ============= MATCH FEEDBACK =============
+class MatchFeedback(BaseModel):
+    verdict: Literal["about_right", "too_high", "too_low"]
+    score: Optional[float] = Field(None, ge=0, le=100)
+    mode: Literal["single", "compare", "rank"] = "single"
+    comment: Optional[str] = Field(None, max_length=300)
+
+
+@app.post("/api/feedback")
+async def match_feedback(body: MatchFeedback):
+    """'Was this score about right?' — counted per day; no CV or job text is stored."""
+    usage.count(f"feedback_{body.verdict}")
+    admin.log_event("match_feedback", verdict=body.verdict, score=body.score, mode=body.mode,
+                    comment=(body.comment or "").strip()[:300] or None)
+    return {"message": "Thanks — your feedback helps improve the matcher."}
+
+
 # ============= FORGOT PASSWORD =============
 class ResetRequest(BaseModel):
     email: EmailStr
@@ -447,7 +488,7 @@ def _send_reset_email(email: str, name: Optional[str], code: str) -> None:
         password_reset.send_code_email(email, name, code)
         admin.log_event("password_reset_email_sent", email=email)
     except Exception as e:
-        print(f"[RESET] Email to {email} failed: {e}")
+        log.error(f"[RESET] Email to {email} failed: {e}")
         admin.log_event("password_reset_email_failed", email=email, error=str(e)[:200])
 
 
@@ -816,7 +857,7 @@ async def match_cv_to_job(req: MatchRequest):
     try:
         return await run_in_threadpool(matcher.match, req.resume_text, req.job_description)
     except Exception as e:
-        print(f"[MATCH] ERROR: {e}")
+        log.error(f"[MATCH] ERROR: {e}")
         raise HTTPException(status_code=500, detail="Matching failed")
 
 MAX_CV_BYTES = 5 * 1024 * 1024
@@ -861,7 +902,7 @@ async def match_cv_file_to_job(
     except HTTPException:
         raise
     except Exception as e:
-        print(f"[MATCH] Could not read {file.filename}: {e}")
+        log.warning(f"[MATCH] Could not read {file.filename}: {e}")
         raise HTTPException(status_code=422, detail="Could not read text from this file")
     if len(text.strip()) < 50:
         raise HTTPException(status_code=422, detail="Too little text found in the CV (is it a scanned image?)")

@@ -1186,7 +1186,10 @@ def match_page():
                 detail = resp.json().get("detail", resp.text)
             except ValueError:
                 detail = resp.text[:300]
-            st.error(f"Matching failed ({resp.status_code}): {detail}")
+            if resp.status_code == 429:
+                st.warning(f"⏳ {detail}")
+            else:
+                st.error(f"Matching failed ({resp.status_code}): {detail}")
             return
         new = resp.json()
         old = st.session_state.get("match_result")
@@ -1242,6 +1245,24 @@ def match_page():
                "Skill coverage is over recognised skills only, not every requirement in the advert.")
     st.caption("Score guide: 75–100 strong, 55–74 moderate, 35–54 weak, below 35 poor. "
                "Always check the evidence below; the percentage is indicative.")
+    explain = score_explanation(result)
+    if explain:
+        with st.expander("🧮 Why this score?"):
+            for line in explain:
+                st.markdown(f"- {line}")
+
+    todo = result.get("requirements_to_strengthen") or []
+    if todo:
+        st.subheader("🎯 Strengthen these first")
+        st.caption("The job requirements your CV supports least. Only add evidence that is true.")
+        for item in todo:
+            label = {"missing": "🔴 not covered", "weak": "🟠 weak evidence",
+                     "partial": "🟡 partly covered"}.get(item["strength"], item["strength"])
+            st.markdown(f"**{label}** · {item['requirement']}")
+            if item.get("closest_cv_line"):
+                st.caption(f"Closest line in your CV: {item['closest_cv_line']}")
+            else:
+                st.caption("Nothing in your CV addresses this yet.")
 
     s1, s2, s3 = st.columns(3)
     with s1:
@@ -1275,6 +1296,7 @@ def match_page():
     d2.download_button("⬇️ Download report (Markdown)", data=match_report(result),
                        file_name="hiresense_match_report.md", mime="text/markdown",
                        key="match_report_dl", width="stretch")
+    feedback_buttons(result, current_hash)
     method = result.get("method")
     if method == "embeddings":
         w = result.get("weights") or {}
@@ -1310,9 +1332,57 @@ def match_report(result):
         lines.append(
             f"  - {ev.get('cv_evidence') or 'No supporting line found'} "
             f"(strength: {ev.get('strength', '—')}, similarity {ev['similarity']:.2f})")
+    if result.get("requirements_to_strengthen"):
+        lines += ["", "## Strengthen these first"] + [
+            f"- **[{i['strength']}]** {i['requirement']}  \n  closest CV line: {i.get('closest_cv_line') or 'none yet'}"
+            for i in result["requirements_to_strengthen"]]
     lines += ["", "## Suggestions"] + [f"- {t}" for t in result.get("suggestions", [])]
     lines += ["", f"_Method: {result.get('method')} · model {result.get('model')}_"]
     return "\n".join(lines)
+
+
+def score_explanation(result) -> list[str]:
+    """Plain-English lines explaining where the score's points come from."""
+    b = result.get("score_breakdown")
+    if not b:
+        return []
+    total = _rounded_percent(result["match_score"])
+    lines = []
+    if b.get("skill_points") is not None:
+        lines.append(f"**{round(b['skill_points'])} points from skills:** your CV shows "
+                     f"{b['job_skills_matched']} of the {b['job_skills_recognised']} skills HireSense "
+                     f"recognised in the job ({round(b['skill_weight'] * 100)}% of the score).")
+        lines.append(f"**{round(b['semantic_points'])} points from evidence:** how closely your CV lines "
+                     f"match the meaning of the {b['requirements_scored']} job requirements "
+                     f"({round(b['semantic_weight'] * 100)}% of the score).")
+    else:
+        lines.append(f"**All {total} points come from evidence:** no skills from HireSense's vocabulary were "
+                     f"found in the job, so the score is based only on how closely your CV matches the "
+                     f"{b['requirements_scored']} requirements.")
+    if b.get("capped_low_signal"):
+        lines.append("**Capped at 15:** there was too little recognisable CV/job language to trust a higher score.")
+    else:
+        lines.append(f"**Total: {total}%.** To raise it, cover the missing skills (only if true) and add "
+                     "concrete evidence for the requirements listed under *Strengthen these first*.")
+    return lines
+
+
+def feedback_buttons(result, result_hash: str) -> None:
+    """'Was this score about right?' — one answer per result, sent without any CV text."""
+    st.markdown("**Was this score about right?**")
+    if st.session_state.get("feedback_sent_for") == result_hash:
+        st.caption("✅ Thanks — your feedback helps improve the matcher.")
+        return
+    choices = [("👍 About right", "about_right"), ("📈 Too high", "too_high"), ("📉 Too low", "too_low")]
+    for col, (label, verdict) in zip(st.columns(3), choices):
+        if col.button(label, key=f"fb_{verdict}", width="stretch"):
+            ok, resp = api_call("POST", "/feedback", {
+                "verdict": verdict, "score": result.get("match_score"), "mode": "single"})
+            if ok:
+                st.session_state.feedback_sent_for = result_hash
+                st.rerun()
+            else:
+                st.warning(resp)
 
 
 _PDF_CHARS = {"–": "-", "—": "-", "‘": "'", "’": "'", "“": '"', "”": '"', "•": "-",
@@ -1362,6 +1432,12 @@ def match_report_pdf(result) -> bytes:
         para(ev["requirement"], 10, "B")
         para(f"   {ev.get('cv_evidence') or 'No supporting line found in the CV'}")
         para(f"   strength: {ev.get('strength', '-')} · similarity {ev['similarity']:.2f}", 8, "I")
+
+    if result.get("requirements_to_strengthen"):
+        heading("Strengthen these first")
+        for item in result["requirements_to_strengthen"]:
+            para(f"[{item['strength']}] {item['requirement']}", 10, "B")
+            para(f"   closest CV line: {item.get('closest_cv_line') or 'none yet'}", 9)
 
     heading("Suggestions")
     for tip in result.get("suggestions", []):
@@ -1431,7 +1507,11 @@ def compare_section():
                 if resp.status_code == 200:
                     rows.append({"job": title, **resp.json()})
                 else:
-                    errors.append(f"{title}: {resp.status_code}")
+                    try:
+                        why = resp.json().get("detail", resp.status_code)
+                    except ValueError:
+                        why = resp.status_code
+                    errors.append(f"{title}: {why}")
             except requests.exceptions.RequestException as e:
                 errors.append(f"{title}: {e}")
             progress.progress((k + 1) / len(ready), text=f"Scored {k + 1} of {len(ready)}")
@@ -1532,7 +1612,10 @@ def rank_section():
                 detail = resp.json().get("detail", resp.text)
             except ValueError:
                 detail = resp.text[:300]
-            st.error(f"Ranking failed ({resp.status_code}): {detail}")
+            if resp.status_code == 429:
+                st.warning(f"⏳ {detail}")
+            else:
+                st.error(f"Ranking failed ({resp.status_code}): {detail}")
             return
         st.session_state.rank_result = resp.json()
         st.session_state.rank_result_hash = current_hash
@@ -1636,6 +1719,14 @@ def usage_section(pd):
     m[2].metric("Job searches", t["job_searches"])
     m[3].metric("Sign-ups", t["signups"])
     m[4].metric("Server errors", t["errors_5xx"])
+    fb = {k: t.get(f"feedback_{k}", 0) for k in ("about_right", "too_high", "too_low")}
+    n_fb = sum(fb.values())
+    if n_fb:
+        st.caption(f"Match feedback: 👍 {fb['about_right']} about right · 📈 {fb['too_high']} too high · "
+                   f"📉 {fb['too_low']} too low — {round(100 * fb['about_right'] / n_fb)}% about right "
+                   f"({n_fb} answers). Comments are in 📜 Logs as match_feedback.")
+    else:
+        st.caption("Match feedback: no answers yet in this period.")
 
     df = pd.DataFrame(u["days"])
     df["date"] = pd.to_datetime(df["date"])

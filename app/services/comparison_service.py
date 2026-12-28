@@ -1,4 +1,7 @@
 from app.main_pipeline import run_pipeline
+import logging
+
+log = logging.getLogger(__name__)
 
 
 def compare_resume_with_jobs(resume: str, job_descriptions: list) -> dict:
@@ -15,7 +18,7 @@ def compare_resume_with_jobs(resume: str, job_descriptions: list) -> dict:
             analysis["job_number"] = idx
             results.append(analysis)
         except Exception as e:
-            print(f"Error processing job {idx}: {e}")
+            log.error(f"Error processing job {idx}: {e}")
             results.append({
                 "job_number": idx,
                 "match_score_percent": 0,

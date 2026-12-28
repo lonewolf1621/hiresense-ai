@@ -4,7 +4,7 @@
 
 Semantic CV ↔ job matching. Paste or upload a CV and a job description; HireSense scores the fit, lists matched and missing skills, and for every requirement in the job shows the line of your CV that best supports it.
 
-- **Job seekers:** edit your CV and re-match to see the before/after change, compare one CV against up to five job adverts, and download a PDF or Markdown report.
+- **Job seekers:** see why you got your score and which requirements to strengthen first, edit your CV and re-match to see the before/after change, compare one CV against up to five job adverts, and download a PDF or Markdown report.
 - **Recruiters:** rank up to 10 CVs against one job and download the results as CSV.
 - **Accounts (demo):** save resumes, search live job feeds and track applications from Saved to Offer.
 
@@ -66,6 +66,7 @@ flowchart LR
 | `POST` | `/api/match/rank/files` | none | Same, with 1–10 uploaded CVs (multipart `files` + `job_description`); unreadable files are listed as skipped |
 | `POST` | `/api/auth/register`, `/api/auth/login` | none | JWT access token (bcrypt-hashed passwords) |
 | `POST` | `/api/auth/password-reset/request`, `/api/auth/password-reset/confirm` | none | Forgot password: email a 6-digit code, then set a new password with it |
+| `POST` | `/api/feedback` | none | `{verdict: about_right \| too_high \| too_low, score?, mode?, comment?}`: "was this score about right?", counted per day in the owner's usage history; no CV or job text is stored |
 | `GET` | `/api/status` | none | Maintenance banner and which features are switched on |
 | `GET/POST/PUT/DELETE` | `/api/admin/…` | `X-Admin-Token` | Owner admin: stats, users, logs, settings, clear demo data |
 | `POST` | `/api/jobs/search` | Bearer | `{keyword, country?, location?, source?}` → live jobs with full descriptions (Remotive, Arbeitnow, optional Adzuna) plus search links for the country's main job sites (India: LinkedIn, Naukri, Indeed, foundit, Internshala, Shine; UK: LinkedIn, Indeed, Reed, Totaljobs, CV-Library) |
@@ -74,6 +75,8 @@ flowchart LR
 | `POST/GET/DELETE` | `/api/resumes…` | Bearer | CV upload (PDF/DOCX/TXT, max 5 MB), list/preview extracted text, delete; demo mode stores in memory, Firebase mode uses private Cloud Storage |
 | `POST/GET/PUT` | `/api/applications…` | Bearer | Application tracking |
 | `GET` | `/health` | none | Status, Firebase and matcher state |
+
+Match responses also carry `score_breakdown` (points from skills and from evidence, so the score can be explained) and `requirements_to_strengthen` (the job requirements the CV supports least). The public `/api/match…` and `/api/feedback` endpoints are rate-limited per visitor (defaults 20 per minute and 200 per hour for matching; HTTP 429 with `Retry-After`), configurable with `RATE_LIMIT_*` environment variables. Logs use Python `logging` with timestamps and levels; set `LOG_LEVEL=DEBUG` for step-by-step detail.
 
 ```bash
 curl -X POST https://hiresense-ai-3k4d.onrender.com/api/match \
@@ -116,7 +119,7 @@ The overall score rose from 0.552 to 0.576 after the skill vocabulary grew from 
 ### Regression tests
 
 - `python evaluate.py` scores skill extraction on [`data/eval/skill_extraction.json`](data/eval/skill_extraction.json): 40 hand-labelled sentences (95 skill mentions) including traps such as C++/C#, Node.js, "sentence-transformers" vs "transformers", and English uses of *go* and *rest*. All pass; the set was written alongside the extractor, so it is a regression suite that CI enforces (F1 ≥ 0.90), not a benchmark.
-- `pytest -q` (88 tests) covers the matcher (scoring, boilerplate filtering, empty inputs), the API (register → login → profile, wrong passwords, duplicate emails, token checks, `/api/match`, `/api/match/file`, CV ranking, password reset, usage history) and the Streamlit UI through `AppTest` (sample flows, mode switching, before/after re-score, job comparison, PDF report).
+- `pytest -q` (100 tests) covers the matcher (scoring, boilerplate filtering, empty inputs), the API (register → login → profile, wrong passwords, duplicate emails, token checks, `/api/match`, `/api/match/file`, CV ranking, password reset, usage history) and the Streamlit UI through `AppTest` (sample flows, mode switching, before/after re-score, job comparison, PDF report, score explanation, feedback buttons) plus rate limiting.
 
 ## Security
 

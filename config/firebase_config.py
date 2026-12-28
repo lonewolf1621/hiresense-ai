@@ -1,6 +1,9 @@
 import os
 import json
 from pathlib import Path
+import logging
+
+log = logging.getLogger(__name__)
 
 try:
     import firebase_admin
@@ -15,7 +18,7 @@ SERVICE_ACCOUNT_PATH = os.getenv("FIREBASE_CREDENTIALS_PATH", "service-account-k
 def init_firebase():
     """Initialize Firebase with service account"""
     if not FIREBASE_AVAILABLE:
-        print("❌ Firebase Admin SDK not available")
+        log.error("Firebase Admin SDK not available")
         return {
             'auth': None,
             'db': None,
@@ -24,8 +27,8 @@ def init_firebase():
     
     # Check if service account file exists
     if not Path(SERVICE_ACCOUNT_PATH).exists():
-        print(f"⚠️ {SERVICE_ACCOUNT_PATH} not found")
-        print("Using in-memory fallback mode")
+        log.warning(f"{SERVICE_ACCOUNT_PATH} not found")
+        log.warning("Using in-memory fallback mode")
         return {
             'auth': None,
             'db': None,
@@ -38,7 +41,7 @@ def init_firebase():
             firebase_admin.initialize_app(cred, {
                 'storageBucket': os.getenv('GCS_BUCKET_NAME', 'hiresense-ai-resumes.appspot.com')
             })
-            print("✅ Firebase initialized successfully with GCP credentials")
+            log.info("Firebase initialized successfully with GCP credentials")
         
         return {
             'auth': auth,
@@ -46,8 +49,8 @@ def init_firebase():
             'storage': storage.bucket()
         }
     except Exception as e:
-        print(f"❌ Firebase initialization error: {e}")
-        print("Using in-memory fallback mode")
+        log.error(f"Firebase initialization error: {e}")
+        log.warning("Using in-memory fallback mode")
         return {
             'auth': None,
             'db': None,

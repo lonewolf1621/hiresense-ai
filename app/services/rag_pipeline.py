@@ -1,17 +1,20 @@
 from app.services.skill_extractor import extract_skills
 from app.services.embedding import embed_text
 from sklearn.metrics.pairwise import cosine_similarity
+import logging
+
+log = logging.getLogger(__name__)
 
 
 def run_rag_pipeline(resume_text, jd_text):
-    print("🚀 Starting pipeline...")
+    log.debug("Starting pipeline...")
 
     # 🔥 Extract skills
     resume_skills = extract_skills(resume_text)
     jd_skills = extract_skills(jd_text)
 
-    print("RESUME SKILLS:", resume_skills)
-    print("JD SKILLS:", jd_skills)
+    log.debug("RESUME SKILLS: %s", resume_skills)
+    log.debug("JD SKILLS: %s", jd_skills)
 
     # 🔥 Handle empty JD skills
     if not jd_skills:
@@ -59,7 +62,7 @@ def run_rag_pipeline(resume_text, jd_text):
         suggestions.append(f"Add missing skills: {', '.join(missing_skills)}")
     suggestions.append("Include measurable achievements")
 
-    print("✅ Pipeline finished")
+    log.debug("Pipeline finished")
 
     # ✅ RETURN MUST BE INSIDE FUNCTION
     return {
