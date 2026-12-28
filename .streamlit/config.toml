@@ -1,7 +1,7 @@
 # Deploy marker: Streamlit Cloud only restarts (and loads new app code for every visitor)
 # when a settings or requirements file changes. Bump this line in any PR that changes
 # streamlit_app.py so the update reaches visitors without a manual reboot.
-# deploy: 2026-12-28 explain-feedback-limits
+# deploy: 2026-12-28 required-experience-fairness
 
 [theme]
 primaryColor = "#FF6B6B"
