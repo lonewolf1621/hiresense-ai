@@ -21,6 +21,7 @@ import json
 import re
 import threading
 from collections import Counter, OrderedDict
+from datetime import datetime
 from math import sqrt
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -247,6 +248,137 @@ def requirement_lines(jd_text: str, limit: int = 25) -> List[str]:
 
 
 # ---------------------------------------------------------------------------
+# Required vs nice-to-have, and years of experience
+# ---------------------------------------------------------------------------
+
+PREFERRED_WEIGHT = 0.5  # a skill named only as "nice to have" counts half towards coverage
+
+_PREFERRED_PHRASES = re.compile(
+    r"\b(nice[- ]to[- ]have|(?:would be|is|are|be) (?:an? )?(?:advantage|advantageous|bonus|plus|beneficial)|"
+    r"a plus|bonus points?|desirable|preferred|preferably|ideally|not essential|not required|optional|"
+    r"would be great|would be nice|helpful but)\b", re.I)
+_PREFERRED_HEADER = re.compile(
+    r"^\W*(nice[- ]to[- ]haves?|desirable|preferred(?: qualifications| skills)?|bonus(?: points)?|"
+    r"good to have|it would be great if)\W*:?\s*$", re.I)
+_REQUIRED_HEADER = re.compile(
+    r"^\W*(requirements?|essential|required|must[- ]haves?|what you(?:'ll)? (?:need|bring)|"
+    r"about you|you have|qualifications|responsibilities|what you(?:'ll)? do|the role|key skills)\W*:?\s*$", re.I)
+
+
+def split_requirements(jd_text: str):
+    """Split the job's sentences into (required, preferred) lists."""
+    required, preferred = [], []
+    in_preferred = False
+    for raw in re.split(r"\n+", jd_text or ""):
+        line = raw.strip()
+        if not line:
+            continue
+        if _PREFERRED_HEADER.match(line):
+            in_preferred = True
+            continue
+        if _REQUIRED_HEADER.match(line):
+            in_preferred = False
+            continue
+        line = re.sub(r"^[\s\-•*→>]+", "", line)
+        for sentence in (x.strip() for x in re.split(r"(?<=[.!?])\s+", line) if x.strip()):
+            (preferred if in_preferred or _PREFERRED_PHRASES.search(sentence) else required).append(sentence)
+    return required, preferred
+
+
+def required_and_preferred_skills(jd_text: str):
+    """Skills named in required lines, and skills named ONLY in nice-to-have lines."""
+    required, preferred = split_requirements(jd_text)
+    req = set(extract_skills("\n".join(required)))
+    pref = set(extract_skills("\n".join(preferred))) - req
+    # anything extract_skills finds in the whole text but not per part counts as required
+    rest = set(extract_skills(jd_text)) - req - pref
+    return sorted(req | rest), sorted(pref)
+
+
+_NUM_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen".split())}
+_NUM = r"(\d{1,2}|" + "|".join(_NUM_WORDS) + r")"
+_YEARS_ASKED = re.compile(
+    r"(?:at least|minimum(?: of)?|min\.?|over|more than)?\s*" + _NUM +
+    r"\s*(?:\+|plus)?\s*(?:(?:-|–|to)\s*" + _NUM + r"\s*)?(?:\+\s*)?years?(?:'|’)?", re.I)
+_EDUCATION = re.compile(r"\b(university|college|school|degree|bsc|msc|ba|ma|phd|btech|mtech|graduat\w*|"
+                        r"studied|student|a-levels?|gcse)\b", re.I)
+_NOT_WORK = re.compile(r"\b(career break|gap year|sabbatical|parental leave|maternity|paternity|caring for|"
+                       r"carer|born|date of birth|dob|age)\b", re.I)
+_MONTHS = "jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
+_DATE = rf"(?:(?:{_MONTHS})[a-z]*\.?\s+)?((?:19|20)\d{{2}})"
+_RANGE = re.compile(rf"{_DATE}\s*(?:-|–|—|to)\s*(?:{_DATE}|(present|current|now|today))", re.I)
+
+
+def _num(tok: Optional[str]) -> Optional[int]:
+    if tok is None:
+        return None
+    tok = tok.lower()
+    return int(tok) if tok.isdigit() else _NUM_WORDS.get(tok)
+
+
+def years_required(jd_text: str) -> Optional[int]:
+    """Most years of experience the job's REQUIRED lines ask for (e.g. '5+ years' -> 5)."""
+    required, _ = split_requirements(jd_text)
+    asked = []
+    for line in required:
+        if not re.search(r"experience|experienced|background|track record", line, re.I):
+            continue
+        for m in _YEARS_ASKED.finditer(line):
+            low = _num(m.group(1))
+            if low is not None and 0 < low <= 30:
+                asked.append(low)
+    return max(asked) if asked else None
+
+
+def years_in_cv(cv_text: str, now_year: Optional[int] = None):
+    """(years, source) from what the CV states, else from its work date ranges; (None, None) if unknown.
+
+    Education dates, career breaks and birth years are never counted as experience.
+    """
+    now_year = now_year or datetime.now().year
+    stated = []
+    for line in re.split(r"\n+", cv_text or ""):
+        if _EDUCATION.search(line) or _NOT_WORK.search(line):
+            continue
+        for m in re.finditer(_NUM + r"\s*\+?\s*years?(?:'|’)?\s+(?:of\s+)?(?:\w+\s+){0,3}experience", line, re.I):
+            n = _num(m.group(1))
+            if n is not None and 0 < n <= 50:
+                stated.append(n)
+    if stated:
+        return max(stated), "stated"
+    spans = []
+    for line in re.split(r"\n+", cv_text or ""):
+        if _EDUCATION.search(line) or _NOT_WORK.search(line):
+            continue
+        for m in _RANGE.finditer(line):
+            start = int(m.group(1))
+            end = now_year if m.group(3) else int(m.group(2))
+            if 1970 <= start <= end <= now_year + 1:
+                spans.append((start, end))
+    if not spans:
+        return None, None
+    spans.sort()
+    total, (cur_s, cur_e) = 0, spans[0]
+    for st, en in spans[1:]:  # merge overlapping jobs so they aren't double-counted
+        if st <= cur_e:
+            cur_e = max(cur_e, en)
+        else:
+            total += cur_e - cur_s
+            cur_s, cur_e = st, en
+    total += cur_e - cur_s
+    return (total, "dates") if total > 0 else (None, None)
+
+
+def experience_check(cv_text: str, jd_text: str) -> Dict:
+    """Years the job asks for vs years the CV shows. Informational: not part of the score."""
+    asked = years_required(jd_text)
+    shown, source = years_in_cv(cv_text)
+    return {"required_years": asked, "cv_years": shown, "cv_years_source": source,
+            "gap": bool(asked is not None and shown is not None and shown < asked)}
+
+
+# ---------------------------------------------------------------------------
 # Embedding backends
 # ---------------------------------------------------------------------------
 
@@ -434,16 +566,34 @@ def _score_band(score: float, confidence: str) -> str:
     return "Poor indicative match"
 
 
+_PERSONAL_DETAIL = re.compile(
+    r"^\W*(date of birth|d\.?o\.?b\.?|born|birth ?date|place of birth|age|nationality|citizenship|"
+    r"gender|sex|marital status|married|single|religion|religious|ethnicity|ethnic origin|race|"
+    r"pronouns|photo|photograph|number of children|dependants?)\b(?:\s*:|\s+[-–]\s|\s+(?:on|in)\b|\s+\d)", re.I)
+
+
+def strip_personal_details(cv_text: str) -> str:
+    """Blind matching: drop CV lines that are personal details (age, nationality, gender...).
+
+    They say nothing about ability, so they must not reach skill extraction, the
+    embeddings or the experience check. tests/test_fairness.py checks this.
+    """
+    return "\n".join(l for l in (cv_text or "").split("\n") if not _PERSONAL_DETAIL.match(l))
+
+
 def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
-    resume_text = (resume_text or "").strip()
+    resume_text = strip_personal_details((resume_text or "").strip()).strip()
     jd_text = (jd_text or "").strip()
 
     resume_skills = extract_skills(resume_text)
     jd_skills = extract_skills(jd_text)
+    required_skills, preferred_skills = required_and_preferred_skills(jd_text)
     matched = sorted(set(resume_skills) & set(jd_skills))
     missing = sorted(set(jd_skills) - set(resume_skills))
     extra = sorted(set(resume_skills) - set(jd_skills))
-    skill_score = len(matched) / len(jd_skills) if jd_skills else None
+    # Coverage weights nice-to-have skills at PREFERRED_WEIGHT, required ones at 1.
+    weight = {sk: (PREFERRED_WEIGHT if sk in preferred_skills else 1.0) for sk in jd_skills}
+    skill_score = (sum(weight[sk] for sk in matched) / sum(weight.values())) if jd_skills else None
 
     cv_chunks = chunk_text(resume_text)
     jd_lines = requirement_lines(jd_text)
@@ -560,6 +710,11 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
     pct = lambda v: round(v * 100, 1)  # noqa: E731
     match_score = pct(overall)
     # Where the points come from, so the UI can explain the score in plain words.
+    experience = experience_check(resume_text, jd_text)
+    if experience["required_years"] and experience["cv_years"] is None and not low_signal:
+        suggestions.append(f"The job asks for {experience['required_years']}+ years of experience. If it is true, "
+                           "state your total years clearly (e.g. \"4 years of experience in …\"); "
+                           "HireSense could not find it in your CV.")
     breakdown = {
         "skill_weight": None if skill_score is None else SKILL_WEIGHT,
         "semantic_weight": 1.0 if skill_score is None else SEMANTIC_WEIGHT,
@@ -567,6 +722,8 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
         "semantic_points": pct((1.0 if skill_score is None else SEMANTIC_WEIGHT) * semantic_score),
         "job_skills_recognised": len(jd_skills),
         "job_skills_matched": len(matched),
+        "job_skills_nice_to_have": len(preferred_skills),
+        "nice_to_have_weight": PREFERRED_WEIGHT,
         "requirements_scored": len(jd_lines),
         "capped_low_signal": bool(low_signal),
     }
@@ -576,7 +733,11 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
         "semantic_score": pct(semantic_score),
         "matched_skills": matched,
         "missing_skills": missing,
+        "missing_required_skills": [sk for sk in missing if sk not in preferred_skills],
+        "missing_nice_to_have_skills": [sk for sk in missing if sk in preferred_skills],
+        "nice_to_have_skills": preferred_skills,
         "extra_skills": extra,
+        "experience": experience,
         "evidence": evidence,
         "suggestions": suggestions,
         "score_breakdown": breakdown,

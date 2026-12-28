@@ -22,7 +22,7 @@ Semantic CV ↔ job matching. Paste or upload a CV and a job description; HireSe
 ```mermaid
 flowchart LR
     U[Browser] --> FE[Streamlit front end<br/>Streamlit Community Cloud]
-    FE -->|REST + JWT| API[FastAPI backend<br/>Render, Docker]
+    FE -->|REST + JWT| API[FastAPI backend<br/>Render]
     API --> M[Matcher<br/>skills + MiniLM/ONNX + FAISS]
     API --> J[Job feeds<br/>Remotive, Arbeitnow, Adzuna]
     API -.optional.-> FS[(Firestore<br/>usage history, accounts)]
@@ -52,9 +52,13 @@ flowchart LR
 ```
 
 1. **Skill extraction** from both texts against a curated vocabulary of 178 skills (plus 74 aliases), with aliases (`k8s` → kubernetes, `sklearn` → scikit-learn, "retrieval-augmented generation" → RAG) and guards against ordinary words (`go`, `rest`, `node`) being read as skills.
-2. **Requirement filtering:** job-advert boilerplate (company intro, benefits) is skipped; only requirement and duty sentences are scored.
+2. **Requirement filtering:** job-advert boilerplate (company intro, benefits) is skipped; only requirement and duty sentences are scored. Sentences marked as optional ("would be an advantage", "nice to have", "a plus", "desirable", or under a *Nice to have:* heading) are told apart from required ones: a skill named only there counts half in skill coverage, and results list missing required and missing nice-to-have skills separately.
 3. **Retrieval:** the CV is split into bullets/sentences and embedded with the `all-MiniLM-L6-v2` Sentence Transformer (384 dimensions), run through ONNX Runtime via `fastembed` so it fits a 512 MB instance without PyTorch. The chunks go into a FAISS inner-product index, and each job requirement retrieves the CV line that supports it best.
-4. **Scoring:** `match = 0.6 × recognised-skill coverage + 0.4 × semantic coverage`, where semantic coverage is the mean calibrated similarity of the best evidence per requirement. Responses also include `confidence`, `score_band`, `low_signal` and evidence `strength`; gibberish/low-signal text is capped and marked low confidence instead of being presented as a meaningful fit. Evidence is shown in job-description order. If the model cannot load, the service falls back to lexical similarity and says so in the response (`"method": "lexical"`).
+4. **Scoring:** `match = 0.6 × recognised-skill coverage + 0.4 × semantic coverage`, where semantic coverage is the mean calibrated similarity of the best evidence per requirement. Responses also include `confidence`, `score_band`, `low_signal` and evidence `strength`; gibberish/low-signal text is capped and marked low confidence instead of being presented as a meaningful fit. Evidence is shown in job-description order. An **experience check** compares the years the job's required lines ask for ("5+ years", "at least three years") with the years the CV states, or else the total of its work date ranges (overlaps merged; education dates, career breaks and birth years never count); a shortfall is flagged but is not part of the score. If the model cannot load, the service falls back to lexical similarity and says so in the response (`"method": "lexical"`).
+
+### Fairness: blind matching and counterfactual tests
+
+CV lines that are personal details (date of birth, age, nationality, gender, marital status, religion, place of birth and similar) are removed before matching, so they cannot reach skill extraction, the embeddings or the experience check. [`tests/test_fairness.py`](tests/test_fairness.py) checks five realistic CV/job pairs against counterfactual versions that differ only in one attribute: six names from different backgrounds, he/she, Mr/Ms/Mx, graduation year (1990 vs 2015) and an added career break must keep the recognised skills and experience estimate identical and move the score by at most 2 points; eleven personal-detail lines must leave it exactly unchanged; and a three-CV ranking must not change order when the names do. These are tests on synthetic CVs: they show the matcher ignores these attributes, not that every real outcome is unbiased.
 
 ## API
 
@@ -119,7 +123,7 @@ The overall score rose from 0.552 to 0.576 after the skill vocabulary grew from 
 ### Regression tests
 
 - `python evaluate.py` scores skill extraction on [`data/eval/skill_extraction.json`](data/eval/skill_extraction.json): 40 hand-labelled sentences (95 skill mentions) including traps such as C++/C#, Node.js, "sentence-transformers" vs "transformers", and English uses of *go* and *rest*. All pass; the set was written alongside the extractor, so it is a regression suite that CI enforces (F1 ≥ 0.90), not a benchmark.
-- `pytest -q` (100 tests) covers the matcher (scoring, boilerplate filtering, empty inputs), the API (register → login → profile, wrong passwords, duplicate emails, token checks, `/api/match`, `/api/match/file`, CV ranking, password reset, usage history) and the Streamlit UI through `AppTest` (sample flows, mode switching, before/after re-score, job comparison, PDF report, score explanation, feedback buttons) plus rate limiting.
+- `pytest -q` (203 tests) covers the matcher (scoring, boilerplate filtering, empty inputs), the API (register → login → profile, wrong passwords, duplicate emails, token checks, `/api/match`, `/api/match/file`, CV ranking, password reset, usage history) and the Streamlit UI through `AppTest` (sample flows, mode switching, before/after re-score, job comparison, PDF report, score explanation, feedback buttons) plus rate limiting, required vs nice-to-have skills, the experience check and the fairness suite.
 
 ## Security
 
@@ -210,6 +214,7 @@ benchmarks/                  Public fit benchmark, feature experiment and result
 - **Job search** uses public feeds: Remotive (remote jobs worldwide) and Arbeitnow (Europe) need no key; UK, US, India and other on-site jobs come from Adzuna when `ADZUNA_APP_ID` / `ADZUNA_APP_KEY` are set. Adzuna returns shortened descriptions. The older Indeed/Naukri/Internshala scrapers in `scrapers/` are not used.
 - **Demo storage:** without Firebase, accounts, profiles, resumes and applications are kept in API memory and reset on restart; resume previews use extracted text and no public file URL is created.
 - **Skill vocabulary** covers 178 recognised skills, mainly tech/data/business with some healthcare terms; unrecognised requirements rely on the semantic score and are labelled as such.
+- **Required vs nice-to-have and the experience check** ([`benchmarks/required_experiment.py`](benchmarks/required_experiment.py), [results](benchmarks/results/required_experiment.json)): weighting nice-to-have skills at 1, 0.75, 0.5 or 0.25 changes test ROC-AUC by at most 0.001 (0.584–0.585), so the split is shipped for clarity, not accuracy, at 0.5 ("counts half"). 61 % of test adverts state required years; a gap is flagged for 19 % of no-fit pairs vs 14 % of fit pairs, but a score penalty lowered train AUC, so the check stays informational.
 - Considered and measured: a learned fit model on top of the current signals (+0.016 test ROC-AUC, not shipped; see Evaluation). Planned: optional LLM re-ranking of the top requirements.
 
 ## License

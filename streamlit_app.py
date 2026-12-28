@@ -1245,6 +1245,18 @@ def match_page():
                "Skill coverage is over recognised skills only, not every requirement in the advert.")
     st.caption("Score guide: 75–100 strong, 55–74 moderate, 35–54 weak, below 35 poor. "
                "Always check the evidence below; the percentage is indicative.")
+    exp = result.get("experience") or {}
+    if exp.get("required_years"):
+        if exp.get("gap"):
+            st.warning(f"⏳ This job asks for {exp['required_years']}+ years of experience; your CV shows about "
+                       f"{exp['cv_years']} ({'stated' if exp.get('cv_years_source') == 'stated' else 'from your job dates'}). "
+                       "This is not part of the score, but employers often screen on it.")
+        elif exp.get("cv_years") is not None:
+            st.caption(f"✅ Experience: the job asks for {exp['required_years']}+ years; your CV shows about "
+                       f"{exp['cv_years']}.")
+        else:
+            st.caption(f"ℹ️ The job asks for {exp['required_years']}+ years of experience; HireSense couldn't find "
+                       "your total years in the CV.")
     explain = score_explanation(result)
     if explain:
         with st.expander("🧮 Why this score?"):
@@ -1269,8 +1281,14 @@ def match_page():
         st.markdown("**✅ Matched skills**")
         st.write(", ".join(result["matched_skills"]) or "—")
     with s2:
-        st.markdown("**❌ Missing recognised skills**")
-        st.write(", ".join(result["missing_skills"]) or "—")
+        req_missing = result.get("missing_required_skills", result["missing_skills"])
+        nice_missing = result.get("missing_nice_to_have_skills", [])
+        st.markdown("**❌ Missing (required)**")
+        st.write(", ".join(req_missing) or "—")
+        if nice_missing:
+            st.markdown("**◻️ Missing (nice to have)**")
+            st.write(", ".join(nice_missing))
+            st.caption("Nice-to-have skills count half towards coverage.")
     with s3:
         st.markdown("**➕ Extra skills in your CV**")
         st.write(", ".join(result["extra_skills"]) or "—")
@@ -1323,7 +1341,8 @@ def match_report(result):
         "",
         "## Skills",
         f"- Matched: {', '.join(result['matched_skills']) or '—'}",
-        f"- Missing: {', '.join(result['missing_skills']) or '—'}",
+        f"- Missing (required): {', '.join(result.get('missing_required_skills', result['missing_skills'])) or '—'}",
+        f"- Missing (nice to have): {', '.join(result.get('missing_nice_to_have_skills', [])) or '—'}",
         f"- Extra in CV: {', '.join(result['extra_skills']) or '—'}", "",
         "## Evidence (requirement → best CV line, job-description order)",
     ]
@@ -1349,9 +1368,11 @@ def score_explanation(result) -> list[str]:
     total = _rounded_percent(result["match_score"])
     lines = []
     if b.get("skill_points") is not None:
+        nice = b.get("job_skills_nice_to_have") or 0
         lines.append(f"**{round(b['skill_points'])} points from skills:** your CV shows "
                      f"{b['job_skills_matched']} of the {b['job_skills_recognised']} skills HireSense "
-                     f"recognised in the job ({round(b['skill_weight'] * 100)}% of the score).")
+                     f"recognised in the job ({round(b['skill_weight'] * 100)}% of the score"
+                     + (f"; {nice} of them are nice-to-have and count half" if nice else "") + ").")
         lines.append(f"**{round(b['semantic_points'])} points from evidence:** how closely your CV lines "
                      f"match the meaning of the {b['requirements_scored']} job requirements "
                      f"({round(b['semantic_weight'] * 100)}% of the score).")
@@ -1424,7 +1445,13 @@ def match_report_pdf(result) -> bytes:
 
     heading("Skills")
     para("Matched: " + (", ".join(result["matched_skills"]) or "-"))
-    para("Missing: " + (", ".join(result["missing_skills"]) or "-"))
+    para("Missing (required): " + (", ".join(result.get("missing_required_skills", result["missing_skills"])) or "-"))
+    para("Missing (nice to have): " + (", ".join(result.get("missing_nice_to_have_skills", [])) or "-"))
+    exp = result.get("experience") or {}
+    if exp.get("required_years"):
+        para(f"Experience: job asks for {exp['required_years']}+ years; CV shows "
+             f"{exp['cv_years'] if exp.get('cv_years') is not None else 'no clear total'}"
+             + (" (gap)" if exp.get("gap") else "") + ". Not part of the score.")
     para("Extra in your CV: " + (", ".join(result["extra_skills"]) or "-"))
 
     heading("Evidence: requirement -> best supporting CV line")
@@ -1537,9 +1564,14 @@ def compare_section():
         "Skills %": None if r.get("skill_score") is None else _rounded_percent(r["skill_score"]),
         "Semantic %": _rounded_percent(r["semantic_score"]),
         "Band": r.get("score_band", ""),
-        "Missing skills": ", ".join(r["missing_skills"][:6]) + (
-            f" +{len(r['missing_skills']) - 6} more" if len(r["missing_skills"]) > 6 else ""),
+        "Missing (required)": ", ".join(r.get("missing_required_skills", r["missing_skills"])[:6]) + (
+            f" +{len(r.get('missing_required_skills', r['missing_skills'])) - 6} more"
+            if len(r.get("missing_required_skills", r["missing_skills"])) > 6 else ""),
+        "Experience": (f"needs {r['experience']['required_years']}+ yrs" + (" ⚠️" if r["experience"]["gap"] else "")
+                       if (r.get("experience") or {}).get("required_years") else ""),
     } for i, r in enumerate(rows)])
+    if not table["Experience"].astype(bool).any():
+        table = table.drop(columns=["Experience"])   # none of the jobs state required years
     st.dataframe(table, hide_index=True, width="stretch",
                  column_config={"Match %": st.column_config.ProgressColumn(
                      "Match %", min_value=0, max_value=100, format="%d%%")})
@@ -1549,7 +1581,9 @@ def compare_section():
         with st.expander(f"#{i + 1} {r['job']} — {_rounded_percent(r['match_score'])}% "
                          f"({r.get('score_band', '')})"):
             st.markdown("**Matched:** " + (", ".join(r["matched_skills"]) or "—"))
-            st.markdown("**Missing:** " + (", ".join(r["missing_skills"]) or "—"))
+            st.markdown("**Missing (required):** " + (", ".join(r.get("missing_required_skills", r["missing_skills"])) or "—"))
+            if r.get("missing_nice_to_have_skills"):
+                st.markdown("**Missing (nice to have):** " + ", ".join(r["missing_nice_to_have_skills"]))
             for tip in r.get("suggestions", []):
                 st.write(f"• {tip}")
 
