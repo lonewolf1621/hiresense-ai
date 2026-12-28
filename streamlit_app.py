@@ -1570,6 +1570,8 @@ def compare_section():
         "Experience": (f"needs {r['experience']['required_years']}+ yrs" + (" ⚠️" if r["experience"]["gap"] else "")
                        if (r.get("experience") or {}).get("required_years") else ""),
     } for i, r in enumerate(rows)])
+    if not table["Experience"].astype(bool).any():
+        table = table.drop(columns=["Experience"])   # none of the jobs state required years
     st.dataframe(table, hide_index=True, width="stretch",
                  column_config={"Match %": st.column_config.ProgressColumn(
                      "Match %", min_value=0, max_value=100, format="%d%%")})
