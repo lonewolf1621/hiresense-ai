@@ -566,8 +566,23 @@ def _score_band(score: float, confidence: str) -> str:
     return "Poor indicative match"
 
 
+_PERSONAL_DETAIL = re.compile(
+    r"^\W*(date of birth|d\.?o\.?b\.?|born|birth ?date|place of birth|age|nationality|citizenship|"
+    r"gender|sex|marital status|married|single|religion|religious|ethnicity|ethnic origin|race|"
+    r"pronouns|photo|photograph|number of children|dependants?)\b(?:\s*:|\s+[-–]\s|\s+(?:on|in)\b|\s+\d)", re.I)
+
+
+def strip_personal_details(cv_text: str) -> str:
+    """Blind matching: drop CV lines that are personal details (age, nationality, gender...).
+
+    They say nothing about ability, so they must not reach skill extraction, the
+    embeddings or the experience check. tests/test_fairness.py checks this.
+    """
+    return "\n".join(l for l in (cv_text or "").split("\n") if not _PERSONAL_DETAIL.match(l))
+
+
 def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
-    resume_text = (resume_text or "").strip()
+    resume_text = strip_personal_details((resume_text or "").strip()).strip()
     jd_text = (jd_text or "").strip()
 
     resume_skills = extract_skills(resume_text)
