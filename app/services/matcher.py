@@ -26,6 +26,9 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
+import logging
+
+log = logging.getLogger(__name__)
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 SKILL_WEIGHT = 0.6
@@ -271,10 +274,10 @@ class _Embedder:
                     from fastembed import TextEmbedding
 
                     self._model = TextEmbedding(model_name=MODEL_NAME)
-                    print(f"[MATCH] Loaded embedding model {MODEL_NAME}")
+                    log.info(f"[MATCH] Loaded embedding model {MODEL_NAME}")
                 except Exception as e:  # missing package, download failure, ...
                     self._error = f"{type(e).__name__}: {e}"
-                    print(f"[MATCH] Embedding model unavailable, using lexical fallback: {self._error}")
+                    log.error(f"[MATCH] Embedding model unavailable, using lexical fallback: {self._error}")
         return self._model is not None
 
     @property
@@ -448,6 +451,8 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
     evidence: List[Dict] = []
     semantic_score = 0.0
     method = "none"
+    per_line: List[float] = []
+    idx = np.array([], dtype=int)
 
     if cv_chunks and jd_lines:
         if embedder.load():
@@ -509,6 +514,18 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
         confidence = "high"
 
     weak = [jd_lines[i] for i in np.argsort(np.array(per_line))[:3]] if cv_chunks and jd_lines else []
+    # The requirements the CV supports least: what to work on first.
+    to_strengthen: List[Dict] = []
+    if per_line and not low_signal:
+        for i in np.argsort(np.array(per_line))[:3]:
+            v = per_line[i]
+            if v >= 0.6:
+                continue  # already strong evidence; nothing to fix
+            to_strengthen.append({
+                "requirement": jd_lines[i],
+                "closest_cv_line": cv_chunks[int(idx[i])] if v > 0 else None,
+                "strength": "partial" if v >= 0.25 else "weak" if v > 0 else "missing",
+            })
 
     suggestions: List[str] = []
     if low_signal:
@@ -542,6 +559,17 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
 
     pct = lambda v: round(v * 100, 1)  # noqa: E731
     match_score = pct(overall)
+    # Where the points come from, so the UI can explain the score in plain words.
+    breakdown = {
+        "skill_weight": None if skill_score is None else SKILL_WEIGHT,
+        "semantic_weight": 1.0 if skill_score is None else SEMANTIC_WEIGHT,
+        "skill_points": None if skill_score is None else pct(SKILL_WEIGHT * skill_score),
+        "semantic_points": pct((1.0 if skill_score is None else SEMANTIC_WEIGHT) * semantic_score),
+        "job_skills_recognised": len(jd_skills),
+        "job_skills_matched": len(matched),
+        "requirements_scored": len(jd_lines),
+        "capped_low_signal": bool(low_signal),
+    }
     return {
         "match_score": match_score,
         "skill_score": None if skill_score is None else pct(skill_score),
@@ -551,6 +579,8 @@ def match(resume_text: str, jd_text: str, top_k: int = 5) -> Dict:
         "extra_skills": extra,
         "evidence": evidence,
         "suggestions": suggestions,
+        "score_breakdown": breakdown,
+        "requirements_to_strengthen": to_strengthen,
         "method": method,
         "model": MODEL_NAME if method == "embeddings" else None,
         "weights": {"skills": SKILL_WEIGHT, "semantic": SEMANTIC_WEIGHT},

@@ -1,5 +1,8 @@
 import json
 import os
+import logging
+
+log = logging.getLogger(__name__)
 
 
 def load_companies():
@@ -10,7 +13,7 @@ def load_companies():
         with open(path, "r") as f:
             return json.load(f)
     except Exception as e:
-        print(f"Error loading companies: {e}")
+        log.error(f"Error loading companies: {e}")
         return {"industries": {}}
 
 

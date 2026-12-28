@@ -1,5 +1,8 @@
 import re
 from io import BytesIO
+import logging
+
+log = logging.getLogger(__name__)
 
 try:
     import PyPDF2
@@ -24,7 +27,7 @@ def parse_pdf(file_bytes):
             text += page.extract_text() + "\n"
         return text
     except Exception as e:
-        print(f"PDF parsing error: {e}")
+        log.error(f"PDF parsing error: {e}")
         return ""
 
 
@@ -38,7 +41,7 @@ def parse_docx(file_bytes):
         text = "\n".join([para.text for para in doc.paragraphs])
         return text
     except Exception as e:
-        print(f"DOCX parsing error: {e}")
+        log.error(f"DOCX parsing error: {e}")
         return ""
 
 

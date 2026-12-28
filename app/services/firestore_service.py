@@ -1,5 +1,8 @@
 from datetime import datetime
 from typing import Dict, List, Optional
+import logging
+
+log = logging.getLogger(__name__)
 
 try:
     from config.firebase_config import db
@@ -15,7 +18,7 @@ class FirestoreService:
     def create_user_profile(user_id: str, profile_data: Dict):
         """Create user profile in Firestore"""
         if not FIREBASE_AVAILABLE:
-            print(f"[DEMO] Created profile: {user_id}")
+            log.debug(f"[DEMO] Created profile: {user_id}")
             return True
         
         try:
@@ -34,7 +37,7 @@ class FirestoreService:
             })
             return True
         except Exception as e:
-            print(f"Error: {e}")
+            log.error(f"Error: {e}")
             return False
 
     @staticmethod
@@ -57,7 +60,7 @@ class FirestoreService:
     def update_user_profile(user_id: str, updates: Dict):
         """Update user profile"""
         if not FIREBASE_AVAILABLE:
-            print(f"[DEMO] Updated profile: {user_id}")
+            log.debug(f"[DEMO] Updated profile: {user_id}")
             return True
         
         try:
@@ -70,7 +73,7 @@ class FirestoreService:
     def save_resume(user_id: str, resume_id: str, resume_data: Dict):
         """Save resume metadata"""
         if not FIREBASE_AVAILABLE:
-            print(f"[DEMO] Saved resume: {resume_id}")
+            log.debug(f"[DEMO] Saved resume: {resume_id}")
             return True
         
         try:
@@ -120,7 +123,7 @@ class FirestoreService:
     def save_job_application(user_id: str, app_id: str, app_data: Dict):
         """Save job application"""
         if not FIREBASE_AVAILABLE:
-            print(f"[DEMO] Saved application: {app_id}")
+            log.debug(f"[DEMO] Saved application: {app_id}")
             return True
         
         try:
@@ -171,7 +174,7 @@ class FirestoreService:
     def save_job(job_id: str, job_data: Dict):
         """Save job to database"""
         if not FIREBASE_AVAILABLE:
-            print(f"[DEMO] Saved job: {job_id}")
+            log.debug(f"[DEMO] Saved job: {job_id}")
             return True
         
         try:
